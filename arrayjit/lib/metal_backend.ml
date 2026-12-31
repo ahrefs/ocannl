@@ -140,8 +140,8 @@ module Impl = struct
   let get_device ~(ordinal : int) : device =
     let { metal_devices; open_devices } = discover_devices () in
     let n = Array.length metal_devices in
-    (* See the note in [Cuda_backend.get_device]: no Metal device at all is the discovery failure
-       [Context.auto] falls through on; a bad ordinal is a caller error. *)
+    (* See the note in [Cuda_like_device.Make.get_device]: no Metal device at all is the discovery
+       failure [Context.auto] falls through on; a bad ordinal is a caller error. *)
     if n = 0 then
       raise
       @@ Backend_intf.Backend_unavailable

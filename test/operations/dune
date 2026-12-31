@@ -281,6 +281,7 @@
   (alias runtest-autotune_callback_release)
   (alias runtest-autotune_candidate_release)
   (alias runtest-autotune_device_memory)
+  (alias runtest-cuda_like_device)
   (alias runtest-cuda_like_launch)
   (alias runtest-cuda_like_slab)
   (alias runtest-deferred_hit_compiles)
@@ -314,6 +315,7 @@
   (alias runtest-cc_routine_log_dir_refusal)
   (alias runtest-checked_range_folds)
   (alias runtest-compile_stages)
+  (alias runtest-cuda_like_device)
   (alias runtest-cuda_like_launch)
   (alias runtest-declared_temporaries-logged)
   (alias runtest-device_open_race)
@@ -7754,6 +7756,26 @@
   ctypes.foreign
   integers
   pprint))
+
+; gh-ocannl-2666: the opening of a device and the copies as CUDA and HIP share them, run over a fake
+; driver.
+
+(test
+ ; ocannl-backend: none -- links arrayjit.ir alone and drives its shared CUDA and HIP modules over a fake driver.
+ ; ocannl-lifecycle: cuda_like_device -- checks that an opening which fails at any step publishes nothing, and what a device's finalizer frees
+ (name cuda_like_device)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules cuda_like_device)
+ (libraries
+  base
+  stdio
+  unix
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.verdict
+  cuda_like_fake_driver
+  gc_witness))
 
 (library
  (name cuda_like_fake_driver)

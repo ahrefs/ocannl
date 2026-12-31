@@ -32,6 +32,7 @@ cc_compile.ml
 cc_backend.ml
 cuda_backend.ml
 cuda_like_config.ml
+cuda_like_device.ml
 cuda_like_launch.ml
 cuda_mma.ml
 hip_backend.ml

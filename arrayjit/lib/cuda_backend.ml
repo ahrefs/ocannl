@@ -89,6 +89,10 @@ module Driver_backend = struct
   let display_name = Cuda_like_config.Cuda.name
   let error_prefix = Cuda_like_config.Cuda.error_prefix
   let graph_execs dev = dev.graph_execs
+
+  let memcpy_peer ~size_in_bytes ~dst_offset ~src_offset ~dst ~dst_dev ~src ~src_dev stream =
+    Cu.Stream.memcpy_peer ~size_in_bytes ~dst_offset ~src_offset ~dst
+      ~dst_ctx:dst_dev.primary_context ~src ~src_ctx:src_dev.primary_context stream
 end
 
 module Slab = Cuda_like_slab.Make (Driver_backend)
@@ -189,29 +193,6 @@ end = struct
     ensure_initialized ();
     Cu.Device.get_count ()
 
-  (* Per-ordinal initialization state and the opened-device cache (gh-ocannl-2693). Lock order:
-     [Utils.with_device_init_deadline] -> [ordinal_init.lock] -> [devices_lock]. [devices_lock]
-     protects only table lookups/inserts and is never held across driver calls. [fifo_initialized]
-     is set under [ordinal_init.lock] before [Cu.Stream.create], so a retry after stream creation
-     fails still skips [set_limit PRINTF_FIFO_SIZE] (CUDA refuses the limit once a printf kernel has
-     launched), while concurrent opens of one ordinal serialize on [ordinal_init.lock] and then
-     return the cached device without setting the limit twice or creating a second stream. *)
-  type ordinal_init = { lock : Stdlib.Mutex.t; mutable fifo_initialized : bool }
-
-  let devices_lock = Stdlib.Mutex.create ()
-  let devices : (int, device) Hashtbl.t = Hashtbl.create (module Int)
-  let published_devices : device list Atomic.t = Atomic.make []
-  let ordinal_inits : (int, ordinal_init) Hashtbl.t = Hashtbl.create (module Int)
-
-  let ordinal_init_state ordinal =
-    Stdlib.Mutex.protect devices_lock (fun () ->
-        Hashtbl.find_or_add ordinal_inits ordinal ~default:(fun () ->
-            { lock = Stdlib.Mutex.create (); fifo_initialized = false }))
-
-  (* Lock-free snapshot of fully published devices so [at_exit] and debug queries never block on or
-     re-enter [devices_lock]. *)
-  let open_devices () = Atomic.get published_devices
-
   (* Minimum compute capability across devices as [major * 10 + minor] (e.g. 89 for sm_89, 120 for
      sm_120), memoized behind [lazy] (driver init and device enumeration must not run at
      backend-module initialization). Tensor cores (wmma) need sm_70+, bf16 wmma sm_80+, fp8 mma.sync
@@ -239,29 +220,6 @@ end = struct
      granule-quantized [total - free] (gh-ocannl-289). Device-wide across contexts, matching the
      [Context.get_used_memory] contract. *)
   let get_used_memory (device : device) = Slab.used_memory device
-
-  let get_free_and_total_memory (device : device) =
-    set_ctx device.dev.primary_context;
-    Some (Cu.Device.get_free_and_total_mem ())
-
-  (* The merge buffer is the device's reserved single-tenant pool (id [merge_buffer_pool_id]); grow
-     it in place when a larger node arrives ([Slab.alloc_pool] overwrites the reserved entry). *)
-  let opt_alloc_merge_buffer ~size_in_bytes (device : device) : unit =
-    if device.merge_buffer_capacity < size_in_bytes || Option.is_none !(device.merge_buffer) then
-      Slab.alloc_pool device ~pool_id:merge_buffer_pool_id ~size_in_bytes
-
-  let%track4_sexp finalize_device (device : device) =
-    Cu.Context.set_current device.dev.primary_context;
-    Cu.Context.synchronize ();
-    (* Note: this is not necessary as releasing the primary context by GC will reset the context.
-       gh-ocannl-344: constants are bump-packed, so several cache entries share one constant pool
-       slab; free each distinct [pool_id] exactly once (freeing per-entry would double-free / free a
-       sub-region pointer). [Slab.free_pool] frees the slab and drops its table entry. *)
-    Hashtbl.data device.constant_buffer_cache
-    |> List.map ~f:(fun (loc : Backend_intf.buffer_loc) -> loc.pool_id)
-    |> List.dedup_and_sort ~compare:Int.compare
-    |> List.iter ~f:(fun pool_id ->
-        Option.iter Slab.free_pool ~f:(fun free -> free device ~pool_id))
 
   (* The options nvrtc compiles [cu_src] -- the source as assembled, conditional includes and all --
      with: the target arch its markers floor (over the device set), the include paths, the numerics
@@ -350,75 +308,37 @@ end = struct
     Stdlib.Gc.finalise_last Alloc_census.count_module_unloaded m;
     m
 
-  let%track3_sexp get_device ~(ordinal : int) : device =
-    let n = num_devices () in
-    (* No devices at all is "this backend is not available here" ([Context.auto] moves on); asking
-       for an ordinal past an existing device is an ordinary caller error. A driver that fails to
-       initialize propagates out of [num_devices] unchanged — see
-       {!Backend_intf.Backend_unavailable}. *)
-    if n = 0 then
-      raise
-      @@ Backend_intf.Backend_unavailable
-           { backend = name; detail = "the driver reports no CUDA devices" };
-    if ordinal < 0 || n <= ordinal then
-      invalid_arg [%string "Exec_as_cuda.get_device %{ordinal#Int}: not enough devices"];
-    match Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.find devices ordinal) with
-    | Some device -> device
-    | None ->
-        let init_state = ordinal_init_state ordinal in
-        Stdlib.Mutex.protect init_state.lock (fun () ->
-            match Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.find devices ordinal) with
-            | Some device -> device
-            | None ->
-                let dev = Cu.Device.get ~ordinal in
-                let primary_context : Cu.Context.t = Cu.Context.get_primary dev in
-                let attributes = Cu.Device.get_attributes dev in
-                (* The memory query and the limit read below answer for the current context. *)
-                set_ctx primary_context;
-                let dev =
-                  {
-                    dev;
-                    primary_context;
-                    resident_threads =
-                      attributes.multiprocessor_count * attributes.max_threads_per_multiprocessor;
-                    total_memory = snd (Cu.Device.get_free_and_total_mem ());
-                    max_shared_memory_per_block = attributes.max_shared_memory_per_block;
-                    stack_size_baseline = Cu.Context.get_limit Cu.Context.STACK_SIZE;
-                    graph_execs = Backend_impl.Weak_registry.create ();
-                    host_register_eligible =
-                      attributes.host_register_supported && not attributes.integrated;
-                  }
-                in
-                if Utils.debug_log_from_routines () && not init_state.fifo_initialized then
-                  Utils.registered_int_or_unset ~arg_name:"cuda_printf_fifo_size"
-                  |> Option.iter ~f:(fun size ->
-                      if size <= 0 then
-                        raise
-                          (Utils.Invalid_config_value
-                             {
-                               key = "cuda_printf_fifo_size";
-                               value = Int.to_string size;
-                               expected = "a positive integer (bytes), or nothing to leave it unset";
-                             });
-                      Cu.Context.(set_limit PRINTF_FIFO_SIZE) size);
-                init_state.fifo_initialized <- true;
-                (* With one compute stream per device, the runner (CUDA stream) is created with the
-                   device. *)
-                let cu_stream = Cu.Stream.create ~non_blocking:true () in
-                let result = make_device dev cu_stream ~ordinal in
-                Stdlib.Gc.finalise finalize_device result;
-                Stdlib.Mutex.protect devices_lock (fun () ->
-                    Hashtbl.set devices ~key:ordinal ~data:result;
-                    Atomic.set published_devices (Hashtbl.data devices));
-                result)
+  let%track3_sexp connect ~(ordinal : int) : dev =
+    let dev = Cu.Device.get ~ordinal in
+    let primary_context : Cu.Context.t = Cu.Context.get_primary dev in
+    let attributes = Cu.Device.get_attributes dev in
+    (* The memory query and the limit read below answer for the current context. *)
+    set_ctx primary_context;
+    {
+      dev;
+      primary_context;
+      resident_threads = attributes.multiprocessor_count * attributes.max_threads_per_multiprocessor;
+      total_memory = snd (Cu.Device.get_free_and_total_mem ());
+      max_shared_memory_per_block = attributes.max_shared_memory_per_block;
+      stack_size_baseline = Cu.Context.get_limit Cu.Context.STACK_SIZE;
+      graph_execs = Backend_impl.Weak_registry.create ();
+      host_register_eligible = attributes.host_register_supported && not attributes.integrated;
+    }
 
-  let await (device : device) : unit =
-    set_ctx device.dev.primary_context;
-    (* Match the HIP logging contract: device-side [printf] must be fully drained before a caller
-       closes or restores captured stdout. The stronger synchronization is debug-only. *)
-    if Utils.debug_log_from_routines () then Cu.Context.synchronize ()
-    else Cu.Stream.synchronize device.runner
+  module Devices =
+    Cuda_like_device.Make (Driver_backend) (Slab)
+      (struct
+        let num_devices = num_devices
+        let connect = connect
+        let printf_fifo_key = "cuda_printf_fifo_size"
+        let printf_fifo_size () = Utils.registered_int_or_unset ~arg_name:"cuda_printf_fifo_size"
+        let set_printf_fifo_size size = Cu.Context.(set_limit PRINTF_FIFO_SIZE) size
+        let before_stream () = ()
+      end)
 
+  let%track3_sexp get_device ~(ordinal : int) : device = Devices.get_device ~ordinal
+  let get_free_and_total_memory = Devices.get_free_and_total_memory
+  let await = Devices.await
   let is_idle (device : device) = Cu.Stream.is_ready device.runner
 
   (* gh-ocannl-1854: page-lock recurring host arrays on discrete CUDA devices via [Cu.Host_memory]
@@ -491,67 +411,24 @@ end = struct
     let stats () = Host_pinning.stats state
   end
 
-  (* Transfers take {!Backend_intf.buffer_loc} and resolve to the concrete [CUdeviceptr] here,
-     against the device's private pool table. We pass [~length] explicitly to [memcpy_H_to_D] /
-     [memcpy_D_to_H]: without it the cudajit impl computes [size_in_bytes = full_size - offset],
-     which would reduce the copy to 0 bytes when the tensor is placed at an offset equal to its own
-     size (the common bump-packed case). *)
+  module Transfer = Cuda_like_transfer.Make (Driver_backend) (Slab)
+
   let from_host ~dst ~dst_loc hosted =
-    set_ctx @@ ctx_of dst;
-    let base = Slab.resolve_pool dst.device dst_loc in
-    Host_register.with_transfer ~device:dst.device hosted (fun ~registered ->
-        let f src =
-          let full_bytes = Bigarray.Genarray.size_in_bytes src in
-          let elem_bytes = Bigarray.kind_size_in_bytes (Bigarray.Genarray.kind src) in
-          Cu.Stream.memcpy_H_to_D ~length:(full_bytes / elem_bytes) ~dst_offset:dst_loc.offset
-            ~dst:base ~src dst.device.runner
-        in
-        Ndarray.apply { f } hosted;
-        if registered then (
-          (* Page-locked [cuMemcpyHtoDAsync] returns while DMA is still reading [hosted], whereas a
-             pageable transfer waits until host memory has been read. Synchronize here so every
-             caller (including [Backends.allocate_delta], which does not await immediately) keeps
-             the same completion contract, and keep [hosted] alive past the sync. *)
-          Cu.Stream.synchronize dst.device.runner;
-          ignore (Stdlib.Sys.opaque_identity hosted)))
+    let device = dst.device in
+    Transfer.from_host ~dst ~dst_loc hosted ~around:(fun copy ->
+        Host_register.with_transfer ~device hosted (fun ~registered ->
+            copy ();
+            if registered then (
+              (* Page-locked [cuMemcpyHtoDAsync] returns while DMA is still reading [hosted],
+                 whereas a pageable transfer waits until host memory has been read. Synchronize here
+                 so every caller (including [Backends.allocate_delta], which does not await
+                 immediately) keeps the same completion contract, and keep [hosted] alive past the
+                 sync. *)
+              Cu.Stream.synchronize device.runner;
+              ignore (Stdlib.Sys.opaque_identity hosted))))
 
-  let to_host ~src ~src_loc hosted =
-    set_ctx @@ ctx_of src;
-    let base = Slab.resolve_pool src.device src_loc in
-    let f dst =
-      let full_bytes = Bigarray.Genarray.size_in_bytes dst in
-      let elem_bytes = Bigarray.kind_size_in_bytes (Bigarray.Genarray.kind dst) in
-      Cu.Stream.memcpy_D_to_H ~length:(full_bytes / elem_bytes) ~src_offset:src_loc.offset ~dst
-        ~src:base src.device.runner
-    in
-    Ndarray.apply { f } hosted
-
-  let device_to_device tn ~into_merge_buffer ~dst_loc ~dst ~src_loc ~src =
-    let dev = dst.device in
-    let same_device = dev.ordinal = src.device.ordinal in
-    let size_in_bytes = Tn.size_in_bytes_peek tn in
-    let src_base = Slab.resolve_pool src.device src_loc in
-    let src_offset = src_loc.offset in
-    let memcpy ~dst_base ~dst_offset =
-      if same_device then
-        Cu.Stream.memcpy_D_to_D ~size_in_bytes ~dst_offset ~src_offset ~dst:dst_base ~src:src_base
-          dst.device.runner
-      else
-        Cu.Stream.memcpy_peer ~size_in_bytes ~dst_offset ~src_offset ~dst:dst_base
-          ~dst_ctx:(ctx_of dst) ~src:src_base ~src_ctx:(ctx_of src) dst.device.runner
-    in
-    match (into_merge_buffer, dst_loc) with
-    | No, None -> invalid_arg "Cuda_backend.device_to_device: missing dst_loc"
-    | No, Some dst_loc ->
-        set_ctx @@ ctx_of dst;
-        let dst_base = Slab.resolve_pool dst.device dst_loc in
-        memcpy ~dst_base ~dst_offset:dst_loc.offset
-    | Copy, _ ->
-        set_ctx @@ ctx_of dst;
-        opt_alloc_merge_buffer ~size_in_bytes dst.device;
-        let loc = Option.value_exn ~here:[%here] !(dst.device.merge_buffer) in
-        let dst_base = Slab.resolve_pool dst.device loc in
-        memcpy ~dst_base ~dst_offset:loc.offset
+  let to_host = Transfer.to_host
+  let device_to_device = Transfer.device_to_device
 
   (* One nvrtc program's PTX. [program_id] identifies it. With the kernel code cache
      (gh-ocannl-1529) the kernels of one batch can come from several programs: the ones it reused
@@ -1373,14 +1250,14 @@ end = struct
      only once [is_ready] says there is nothing to wait for, and a hung device cannot hold the
      process. The device's graph execs go first ([Cuda_like_graph_capture]). Registered at module
      initialization for the same reason as HIP's: [at_exit] handlers run most-recent first, so every
-     program handler that might still run a routine runs before this. The device records stay in
-     [devices], so no finalizer reaches a destroyed stream through [finalize_device],
+     program handler that might still run a routine runs before this. [Devices] keeps the device
+     records, so no finalizer reaches a destroyed stream through [Devices.finalize],
      [Cu.Stream.destroy] is idempotent (cudajit 0.9.0), and a buffer finalized later still frees:
      cudajit defers a [mem_free] on a destroyed stream to [cuMemFree]. Unlike HIP's, the CUDA driver
      reports nothing when a stream outlives the process, so this is parity, not a leak fix. *)
   let () =
     Stdlib.at_exit (fun () ->
-        let devs = open_devices () in
+        let devs = Devices.open_devices () in
         let outcomes =
           Utils.bounded_exit_teardown
             (List.map devs ~f:(Graph_capture.exit_teardown_resource ~after_stream:ignore))
@@ -1468,7 +1345,7 @@ end = struct
     let graphs = Graph_capture.counts () in
     let launches = Launch.counts () in
     let eligible_devices =
-      List.count (open_devices ()) ~f:(fun (d : device) -> d.dev.host_register_eligible)
+      List.count (Devices.open_devices ()) ~f:(fun (d : device) -> d.dev.host_register_eligible)
     in
     Sexp.message "cuda_global_debug"
       [

@@ -1,0 +1,28 @@
+opening connects, prepares, then creates the device's stream: true
+opening again answers the same device and calls nothing: true
+another ordinal is another device, and both are listed as open: true
+an ordinal the driver does not have is refused by name, and nothing is opened: true
+with no device at all the backend is unavailable: true
+a configured size is set before the stream is created: true
+with none configured the driver's own is kept: true
+a size that is not positive is refused by its key, at every opening: true
+without routine logging the size is not even read: true
+a failure at any step opens nothing, and the next call opens the device: true
+another ordinal can be opened from inside every step of an opening: true
+a peer that asks for an ordinal being opened waits, and gets the same device: true
+awaiting a device waits for its stream: true
+while routines log it waits for the context: true
+the memory query is of the device asked about: true
+finalizing waits for the device, then frees each constant slab once and no other: true
+a collected device was finalized: true
+a copy moves the whole array, at an offset equal to its own size too: true
+the backend's part runs around the copy, inside the device's context: true
+a location without a slab is refused before anything is pinned or copied: true
+a copy within a device is queued on its stream: true
+one between devices runs on the destination's stream and names each end's device: true
+a copy to nowhere is refused in the backend's name: true
+a copy from a missing slab allocates no merge buffer: true
+a first merge copy allocates the merge slab: true
+one that fits reuses it, whatever location it is given: true
+a larger one replaces it first: true
+a merge slab whose claim was dropped is not copied into: true

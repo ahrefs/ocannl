@@ -59,7 +59,43 @@ module type S = sig
   module Stream : sig
     type t
 
+    val create : ?non_blocking:bool -> ?lower_priority:int -> unit -> t
+    (** In the current context. *)
+
     val memset_d8 : ?offset:int -> Deviceptr.t -> Unsigned.uchar -> length:int -> t -> unit
+
+    val memcpy_H_to_D :
+      ?host_offset:int ->
+      ?length:int ->
+      ?dst_offset:int ->
+      dst:Deviceptr.t ->
+      src:('a, 'b, 'c) Bigarray.Genarray.t ->
+      t ->
+      unit
+    (** [host_offset] and [length] count elements, [dst_offset] bytes. The binding holds the array
+        until the driver call returns, which for page-locked memory is before the copy is done. *)
+
+    val memcpy_D_to_H :
+      ?host_offset:int ->
+      ?length:int ->
+      ?src_offset:int ->
+      dst:('a, 'b, 'c) Bigarray.Genarray.t ->
+      src:Deviceptr.t ->
+      t ->
+      unit
+    (** In the units of {!memcpy_H_to_D}. *)
+
+    val memcpy_D_to_D :
+      ?kind:('a, 'b) Bigarray.kind ->
+      ?length:int ->
+      ?size_in_bytes:int ->
+      ?dst_offset:int ->
+      ?src_offset:int ->
+      dst:Deviceptr.t ->
+      src:Deviceptr.t ->
+      t ->
+      unit
+    (** Within one device. The size is [size_in_bytes], or [length] elements of [kind]. *)
 
     val synchronize : t -> unit
     (** Waits for the stream's work, and lets go of what its launches retained. *)
@@ -134,6 +170,19 @@ module type Backend = sig
 
   val error_prefix : string
   (** The backend's module, in the message of an invalid argument. *)
+
+  val memcpy_peer :
+    size_in_bytes:int ->
+    dst_offset:int ->
+    src_offset:int ->
+    dst:Driver.Deviceptr.t ->
+    dst_dev:dev ->
+    src:Driver.Deviceptr.t ->
+    src_dev:dev ->
+    Driver.Stream.t ->
+    unit
+  (** A copy between two devices, offsets in bytes. CUDA names the two by their contexts, HIP by
+      their devices. *)
 
   val graph_execs : dev -> Driver.Graph.exec Backend_impl.Weak_registry.t
   (** Every graph instantiated on the device, for as long as it is alive. *)

@@ -24,6 +24,19 @@ type call =
   | Alloc of { size_in_bytes : int }
   | Free of int
   | Memset of { stream : int; ptr : int; offset : int; length : int }
+  | Create_stream of { stream : int; non_blocking : bool }
+  | Host_to_device of { stream : int; ptr : int; offset : int; bytes : int }
+  | Device_to_host of { stream : int; ptr : int; offset : int; bytes : int }
+  | Device_to_device of { stream : int; dst : int * int; src : int * int; bytes : int }
+      (** Each end is a pointer and an offset. *)
+  | Peer_to_peer of {
+      stream : int;
+      dst : int * int;
+      dst_context : int;
+      src : int * int;
+      src_context : int;
+      bytes : int;
+    }
   | Synchronize of int
   | Query_stream of int
   | Destroy_stream of int
@@ -52,6 +65,18 @@ let call_name : call -> string = function
   | Free ptr -> Printf.sprintf "free #%d" ptr
   | Memset { stream; ptr; offset; length } ->
       Printf.sprintf "memset stream %d #%d+%d for %d" stream ptr offset length
+  | Create_stream { stream; non_blocking } ->
+      Printf.sprintf "create stream %d%s" stream (if non_blocking then "" else " blocking")
+  | Host_to_device { stream; ptr; offset; bytes } ->
+      Printf.sprintf "stream %d: host to #%d+%d, %d B" stream ptr offset bytes
+  | Device_to_host { stream; ptr; offset; bytes } ->
+      Printf.sprintf "stream %d: #%d+%d to host, %d B" stream ptr offset bytes
+  | Device_to_device { stream; dst = dst, dst_offset; src = src, src_offset; bytes } ->
+      Printf.sprintf "stream %d: #%d+%d to #%d+%d, %d B" stream src src_offset dst dst_offset bytes
+  | Peer_to_peer
+      { stream; dst = dst, dst_offset; dst_context; src = src, src_offset; src_context; bytes } ->
+      Printf.sprintf "stream %d: #%d+%d of %d to #%d+%d of %d, %d B" stream src src_offset
+        src_context dst dst_offset dst_context bytes
   | Synchronize stream -> Printf.sprintf "synchronize %d" stream
   | Query_stream stream -> Printf.sprintf "ready? %d" stream
   | Destroy_stream stream -> Printf.sprintf "destroy stream %d" stream
@@ -143,6 +168,49 @@ module Make () = struct
 
     module Stream = struct
       type t = int
+
+      (* Apart from the ids the tests give the streams they do not create. *)
+      let created = ref 100
+
+      let create ?(non_blocking = false) ?lower_priority:_ () =
+        let stream = !created + 1 in
+        call (Create_stream { stream; non_blocking });
+        created := stream;
+        stream
+
+      let live func (ptr : Deviceptr.t) = if ptr.freed then raise (Use_after_free func)
+
+      (* As the bindings: without a length, what is left of the array's size past the offset. *)
+      let host_bytes array ~length ~offset =
+        match length with
+        | Some cells -> cells * Bigarray.kind_size_in_bytes (Bigarray.Genarray.kind array)
+        | None -> Bigarray.Genarray.size_in_bytes array - offset
+
+      let memcpy_H_to_D ?host_offset:_ ?length ?dst_offset:(offset = 0) ~dst ~src stream =
+        use_stream "Stream.memcpy_H_to_D" stream;
+        live "Stream.memcpy_H_to_D" dst;
+        call
+          (Host_to_device { stream; ptr = dst.id; offset; bytes = host_bytes src ~length ~offset })
+
+      let memcpy_D_to_H ?host_offset:_ ?length ?src_offset:(offset = 0) ~dst ~src stream =
+        use_stream "Stream.memcpy_D_to_H" stream;
+        live "Stream.memcpy_D_to_H" src;
+        call
+          (Device_to_host { stream; ptr = src.id; offset; bytes = host_bytes dst ~length ~offset })
+
+      let memcpy_D_to_D ?kind:_ ?length:_ ?size_in_bytes ?(dst_offset = 0) ?(src_offset = 0) ~dst
+          ~src stream =
+        use_stream "Stream.memcpy_D_to_D" stream;
+        live "Stream.memcpy_D_to_D" dst;
+        live "Stream.memcpy_D_to_D" src;
+        call
+          (Device_to_device
+             {
+               stream;
+               dst = (dst.id, dst_offset);
+               src = (src.id, src_offset);
+               bytes = Option.value_exn size_in_bytes;
+             })
 
       let memset_d8 ?(offset = 0) (ptr : Deviceptr.t) _byte ~length stream =
         use_stream "Stream.memset_d8" stream;
@@ -302,6 +370,19 @@ module Make () = struct
     let display_name = "FAKE"
     let error_prefix = "Fake_backend"
     let graph_execs (dev : dev) = dev.graph_execs
+
+    let memcpy_peer ~size_in_bytes ~dst_offset ~src_offset ~(dst : Driver.Deviceptr.t)
+        ~(dst_dev : dev) ~(src : Driver.Deviceptr.t) ~(src_dev : dev) stream =
+      call
+        (Peer_to_peer
+           {
+             stream;
+             dst = (dst.id, dst_offset);
+             dst_context = dst_dev.context;
+             src = (src.id, src_offset);
+             src_context = src_dev.context;
+             bytes = size_in_bytes;
+           })
   end
 
   let dev context : Device_types.dev =

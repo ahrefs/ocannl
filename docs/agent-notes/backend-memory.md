@@ -51,7 +51,9 @@ files.
   contexts compiled the node). CUDA and HIP share one slab, `Cuda_like_slab.Make` over the adapter
   each backend states as `Driver` (`cuda_like_driver.ml` says where a vendor difference goes); its
   table is hidden, so a backend file cannot reach it unlocked, and `cuda_like_slab` drives it and
-  their graph capture over a fake driver on any host. Pins: `slab_pools_race` (its stress leg runs
+  their graph capture over a fake driver on any host. They share the cache of opened devices the
+  same way (`Cuda_like_device.Make`, whose interface states the lock order) and the copies
+  (`Cuda_like_transfer.Make`); `cuda_like_device` drives both. Pins: `slab_pools_race` (its stress leg runs
   on Metal too, counting `live_pools` table entries since Metal's byte count drops only at GC
   finalization) and `shared_lazies_domains`. A failed link's cleanup cannot replace its exception: `allocate_delta`'s
   unwind and `with_delta`'s `free_delta` swallow every non-wedge cleanup failure, and `free_delta`
