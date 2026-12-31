@@ -1791,6 +1791,8 @@ let union_covers_box ?(max_boxes = 4096) ?(budget = 1_000_000)
 
 (** {2 Crosscheck} *)
 
+exception Crosscheck_divergence of string
+
 let crosscheck_enabled = lazy (Utils.get_global_flag ~default:false ~arg_name:"legality_crosscheck")
 
 (* [s]'s coefficient in component [p], with the interval of everything else there. *)
@@ -1829,15 +1831,16 @@ let pinned_by_position ~left_range ~right_range ~(pairs : (Idx.symbol * Idx.symb
 let crosscheck ~site ~context ~(procedural_safe : unit -> bool) ~(explained : unit -> bool)
     ~query_safe ~witness =
   if Lazy.force crosscheck_enabled && Bool.(procedural_safe () <> query_safe) then
+    let diverge what =
+      raise
+        (Crosscheck_divergence
+           (Printf.sprintf "Affine.crosscheck %s: %s; context: %s" site what (context ())))
+    in
     if not query_safe then
-      invalid_arg
+      diverge
         (Printf.sprintf
-           "Affine.crosscheck %s: the procedural analysis accepts but the affine query declines \
-            (%s) — query precision regression or latent procedural unsoundness; context: %s"
-           site witness (context ()))
+           "the procedural analysis accepts but the affine query declines (%s) — query precision \
+            regression or latent procedural unsoundness"
+           witness)
     else if not (explained ()) then
-      Stdio.eprintf
-        "[legality_crosscheck] %s: the affine query accepts where the procedural analysis \
-         declined; context: %s\n\
-         %!"
-        site (context ())
+      diverge "the affine query accepts where the procedural analysis declines, for no known reason"

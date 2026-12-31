@@ -695,9 +695,10 @@ let detect_matmul (llc : LL.t) : matmul_site option =
      | _ ->
          (* invariant: the two matchers are one relation spelled twice; a divergence is a detection
             bug, never a property of the code being detected. *)
-         invalid_arg
-           "Autotune.detect_matmul crosscheck: the relation-based and procedural matchers diverge \
-            — detection must be behavior-preserving");
+         raise
+           (A.Crosscheck_divergence
+              "Autotune.detect_matmul crosscheck: the relation-based and procedural matchers \
+               diverge — detection must be behavior-preserving"));
   Option.map site ~f:(fun site ->
       {
         site with
@@ -1224,9 +1225,10 @@ let detect_conv (llc : LL.t) : conv_site option =
      | _ ->
          (* invariant: the two matchers are one relation spelled twice; a divergence is a detection
             bug, never a property of the code being detected. *)
-         invalid_arg
-           "Autotune.detect_conv crosscheck: the relation-based and procedural matchers diverge — \
-            detection must be behavior-preserving");
+         raise
+           (A.Crosscheck_divergence
+              "Autotune.detect_conv crosscheck: the relation-based and procedural matchers diverge \
+               — detection must be behavior-preserving"));
   Option.map site ~f:(fun site ->
       {
         site with

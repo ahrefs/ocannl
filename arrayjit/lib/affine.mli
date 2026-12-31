@@ -627,11 +627,19 @@ val read_covered_before :
 (** {2 Crosscheck}
 
     Config [legality_crosscheck]: when enabled, the call sites swapped onto the queries also run the
-    legacy procedural analysis and compare. A query stricter than the procedural answer raises —
-    either a query precision regression or a latent unsoundness of the procedural rule, both needing
-    eyes. A query more permissive than the procedural answer is silent when the caller's independent
-    reason accounts for it ({!pinned_by_position} at both sites that have one), and is otherwise
-    logged to stderr, so a line there is a difference nobody has explained (gh-ocannl-3166). *)
+    legacy procedural analysis and compare. A difference raises {!Crosscheck_divergence}. A query
+    stricter than the procedural answer is either a query precision regression or a latent
+    unsoundness of the procedural rule, both needing eyes. A query more permissive than the
+    procedural answer is silent when the caller's independent reason accounts for it
+    ({!pinned_by_position} at both sites that have one, gh-ocannl-3166), and otherwise raises too:
+    it may let a race through (gh-ocannl-3188). *)
+
+exception Crosscheck_divergence of string
+(** Two spellings of one analysis differ, for no known reason: the legality query and the procedural
+    rule, or the two contraction matchers. Its own exception, which
+    {!Schedule_outcome.is_process_fatal} names, because the tuner contains an [Invalid_argument] in
+    places: as a candidate's decline without [strict_failure_classification], and in a placement arm
+    or a diagnostic compile whatever that setting. *)
 
 val crosscheck_enabled : bool lazy_t
 

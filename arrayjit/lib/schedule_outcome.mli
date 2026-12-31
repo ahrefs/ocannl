@@ -234,10 +234,11 @@ type provenance = Candidate | Cache_replay | Advisory | User_schedule
 [@@deriving sexp_of, compare, equal]
 
 val is_process_fatal : exn -> bool
-(** Interrupt, host OOM, assertion, stack overflow or link-floor invariant: failures best-effort
-    reporting must preserve. Also seen through the cleanup wrappers (gh-ocannl-2760):
-    [Base.Exn.Finally (e, e')] is fatal when either half is, [Stdlib.Fun.Finally_raised e] when [e]
-    is; and through the {!tag} transport (gh-ocannl-2821): [Raised_at (_, e, _)] when [e] is. *)
+(** Interrupt, host OOM, assertion, stack overflow, link-floor invariant or
+    {!Affine.Crosscheck_divergence}: failures best-effort reporting must preserve. Also seen through
+    the cleanup wrappers (gh-ocannl-2760): [Base.Exn.Finally (e, e')] is fatal when either half is,
+    [Stdlib.Fun.Finally_raised e] when [e] is; and through the {!tag} transport (gh-ocannl-2821):
+    [Raised_at (_, e, _)] when [e] is. *)
 
 val must_propagate : exn -> bool
 (** {!is_process_fatal}, plus {!Utils.Invalid_config_value} and {!Utils.Settings_changed}. Cleanup

@@ -17,16 +17,17 @@ matmul: the search goes on to a later plain product: true
 conv: a plain convolution is found: true
 conv: a tensor read inside a scope refuses the site: true
 
-=== pinned acceptances are silent, others are reported ===
+=== pinned acceptances are silent, others raise ===
 diagonal: the scheduled kernel computes the unscheduled one's values: true
 diagonal: both nests are annotated: true
-diagonal: nothing is reported: true
 triangular: the scheduled kernel computes the unscheduled one's values: true
 triangular: all three nests are annotated: true
-triangular: nothing is reported: true
 split blocks: the scheduled kernel computes the unscheduled one's values: true
 split blocks: the row block is scratch: true
 split blocks: the block loop renders on the pool: true
-split blocks: nothing is reported: true
-disjoint cells: the query accepts: true
-disjoint cells: the difference is reported: true
+disjoint cells: the query's acceptance raises, naming the site and the node: true
+
+=== a difference leaves a tuner search ===
+an ordinary exception in a candidate's transform is contained: the search completes: true
+an explained difference there: the search completes: true
+an unexplained difference there leaves the search: true

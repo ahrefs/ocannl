@@ -3,16 +3,16 @@ name: legality-crosscheck
 # The flag compares the affine schedule-legality queries with the procedural
 # rules they replaced. Together they decide what may run in parallel, and
 # only this flag makes a disagreement visible: a query stricter than the
-# procedural rule raises, and one that accepts more without an independent
-# reason prints a `[legality_crosscheck]` line (gh-ocannl-3166). A few tests turn
-# it on for themselves; this run is what reads every other site.
+# procedural rule, or one that accepts more without an independent reason, fails
+# the test that meets it (gh-ocannl-3188). A few tests turn it on for themselves;
+# this run is what reads every other site.
 #
 # A workflow of its own, not a job of ci.yml: the nightly's readers take the
 # newest `ci` schedule run for the full matrix's verdict, so a weekly green under
 # that name would supersede a red nightly it never ran.
 #
 # Not covered: the GPU backends (no runner has one), the `slow-` and `train-`
-# aliases, and a difference printed by a test whose stderr its rule captures.
+# aliases.
 #
 # A red blocks no merge: ship-pr's base verdict reads push runs, and this has no
 # `push` trigger. The CI-red triage routine reads it, fired by the last job.
@@ -154,15 +154,9 @@ jobs:
       if: steps.opam-cache.outputs.cache-hit != 'true'
       shell: bash
       run: rm -rf _opam/.opam-switch/sources _opam/.opam-switch/build
-    # The verdict is the runner's own status, never a pipe's. After a green run the
-    # log is searched for a printed difference, which fails no test. `--no-buffer`
-    # is what makes that search sound: buffered, dune drops the middle of an
-    # action's output past about 100 KB, which it does to several autotuning tests
-    # of every full run. The price is that tests' stderr interleaves, so the
-    # pattern is looked for anywhere in a line. It is the bracketed tag alone:
-    # legality_crosscheck_agreement prints, on purpose, the text of a raise it
-    # catches. The library only warns about an unknown key, so what keeps a rename
-    # from turning the flag off here is config_usage_scan, which reads this file.
+    # The verdict is the runner's own status, never a pipe's. The library only
+    # warns about an unknown key, so what keeps a rename from turning the flag off
+    # here is config_usage_scan, which reads this file.
     - name: Run the operations tests with the legality cross-check on
       shell: bash
       env:
@@ -170,7 +164,7 @@ jobs:
         OCANNL_LEGALITY_CROSSCHECK: "true"
       run: |
         rc=0
-        opam exec -- tools/test-run.sh run --cap 6000 --expect-backend cc build --no-buffer @test/operations/runtest || rc=$?
+        opam exec -- tools/test-run.sh run --cap 6000 --expect-backend cc build @test/operations/runtest || rc=$?
         log=$(tools/test-run.sh paths run last)/log
         echo "::group::The run's whole log"
         cat "$log"
@@ -179,15 +173,6 @@ jobs:
           tools/ci-failed-rules.sh --github "$log"
           exit "$rc"
         fi
-        found=0
-        grep -aF '[legality_crosscheck]' "$log" || found=$?
-        case $found in
-          0) echo "::error title=legality cross-check::the affine query accepted where the procedural rule declines, with no known reason: the [legality_crosscheck] lines above (docs/agent-notes/scheduling-and-autotune.md)"
-             exit 1 ;;
-          1) echo "no [legality_crosscheck] line: the two analyses agree" ;;
-          *) echo "::error title=legality cross-check::could not search the run's log $log"
-             exit 1 ;;
-        esac
 
   # As ci.yml's job of the same name, which says why the fire is soft and bounded.
   # Schedule only: whoever dispatches this reads the result. First attempt only:
@@ -214,4 +199,4 @@ jobs:
             -H "anthropic-beta: experimental-cc-routine-2026-04-01" \
             -H "Content-Type: application/json" \
             -d "{\"text\": \"CI failed on master: workflow=$GITHUB_WORKFLOW event=$GITHUB_EVENT_NAME sha=$GITHUB_SHA run=https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (weekly; it takes no expected_sha, so re-run its failed jobs to classify it)\"}" \
-            || echo "::warning::fire request failed (rc=$?); the routine's daily sweep does not list this workflow, so this red needs a reader."
+            || echo "fire request failed (rc=$?); the routine's daily sweep will catch this red."

@@ -67,15 +67,18 @@ files.
   re-derived one (gh-ocannl-1164, "Cache regimes and placement replay" below). A cut needs no retest after
   scope-local resolution: a cut that resolution merges back is serial either way (the reason is in
   the comment on `keeps_mapping`). `test/operations/gpu_fission_mapping`.
-- **A `[legality_crosscheck]` line, or a raise, is a new difference** (gh-ocannl-3166). With the flag
-  on, the affine query may accept more than the procedural rules for one reason only, which
-  `Affine.pinned_by_position` checks on the raw index maps: some axis alone forces the paired thread
-  symbols equal (`a[i; j]` against `a[k; k]`, a split row `16*b + t` against `16*b' + t'`). Such an
-  acceptance is silent; explain a new line by a rule there, never by a list of names. Scratch
-  containment is a question about a whole kernel, so fission's mapping probes, which annotate a
-  group of statements without the zero of its scratch and discard the schedule, run under
-  `Parallel_chains.probing`. An empty chain does not identify such a probe: one holding the
-  accumulation and its materialized consumer has a real chain.
+- **An `Affine.Crosscheck_divergence` is a new difference** (gh-ocannl-3166). With
+  `legality_crosscheck` on, either analysis accepting what the other declines raises it. It is
+  process-fatal to `Schedule_outcome`, so no search contains it: the `Invalid_argument` it replaced
+  was a candidate's decline without `strict_failure_classification`, and a placement arm's or a
+  diagnostic compile's contained failure with it (gh-ocannl-3188). The affine query may accept more
+  than the procedural rules for one reason only, which `Affine.pinned_by_position` checks on the raw
+  index maps: some axis alone forces the paired thread symbols equal (`a[i; j]` against `a[k; k]`, a
+  split row `16*b + t` against `16*b' + t'`). Such an acceptance is silent; explain a new difference
+  by a rule there, never by a list of names. Scratch containment is a question about a whole kernel,
+  so fission's mapping probes, which annotate a group of statements without the zero of its scratch
+  and discard the schedule, run under `Parallel_chains.probing`. An empty chain does not identify
+  such a probe: one holding the accumulation and its materialized consumer has a real chain.
   `test/operations/legality_crosscheck_agreement`.
 - A `Zeros` segment is held together by the same rule (gh-ocannl-1169, `zeros_keep_mapping`): one
   launch serves every node, so a run of zeros with no common lane-plan topology sends ALL of them to
