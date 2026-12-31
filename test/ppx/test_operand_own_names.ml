@@ -240,6 +240,13 @@ let%op power_dsl_rebound x =
        ignore NTDSL.O.relu;
        x **. 2.0)
 
+let%op power_alias_rebound x =
+  x
+  *. NTDSL.O.(
+       let module Ocannl_opened_dsl = TDSL in
+       ignore Ocannl_opened_dsl.O.relu;
+       x **. 2.0)
+
 let%op power_dsl_replaced x =
   x
   *. NTDSL.O.(
@@ -452,6 +459,8 @@ let () =
   slope_is "the power under NTDSL.O.(TDSL.O.(...)) has the power's" power_under_tdsl whole;
   slope_is "the power where NTDSL is rebound to TDSL under NTDSL.O has nothing from the power"
     power_dsl_rebound cut;
+  slope_is "the power where the body has a module of the alias's name has nothing from the power"
+    power_alias_rebound cut;
   slope_is "the power where a module without O replaces NTDSL has nothing from the power"
     power_dsl_replaced [| 9.; 0. |];
   slope_is "the power where NTDSL is unpacked under NTDSL.O has nothing from the power"
