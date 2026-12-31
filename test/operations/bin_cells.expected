@@ -2,6 +2,8 @@ the design golden carries an ORDERS table: true
 design_orders reproduces every row of Bench_design's ORDERS table: true
 an odd round count is refused: true
 no arms is refused: true
+a budgeted run's order is balanced after every whole block, wherever it stops: true
+every pair of a budgeted run is mirrored, and an odd round count is refused: true
 every source shape is read with its value and layer, a repeated identical record once: true
 a value holding a Unicode line separator stays one record: true
 a tagged line that is not JSON is refused: true
@@ -88,6 +90,75 @@ What the arms differ by, as resolved:
 ## Verdict
 
 - every cell clean
+- rounds: 10 run of at most 40 under --budget 110 s; the run took 100.0 s
+a run under a budget ends at the last whole pair that fits, clean: true
+its manifest states the rounds that were run: true
+its report re-renders as it was printed: true
+a pair that would end on the budget is run: true
+- rounds: 6 run of at most 40 under --budget 100 s; the run took 72.0 s
+the longest pair so far is the forecast, not the last one: true
+- rounds: 2 run of at most 40 under --budget 100 s; the run took 120.0 s
+the first pair is run whole, and an overrun is stated: true
+- rounds: 2 run of at most 2 under --budget 1000 s; the run took 20.0 s
+--rounds is the most a budget runs: true
+a budgeted run that was interrupted reads as incomplete, not as stopped by its budget: true
+a budget used up before the first pair runs no cell, says so, and reads as incomplete: true
+the time a run took includes the compiler lookup after its cells: true
+a budget that is no positive time is refused: true
+a second run of the same arms is clean: true
+two runs of the same binaries and settings are pooled: true
+## Times per run (ms)
+
+| variant | arm | n | median | min | max |
+|---|---|---:|---:|---:|---:|
+| probe | slow | 6 | 4 | 4 | 12 |
+| probe | fast | 6 | 2 | 2 | 6 |
+| probe_half | slow | 6 | 2 | 2 | 6 |
+| probe_half | fast | 6 | 1 | 1 | 3 |
+
+## Paired against slow (ratio = arm / reference, per round)
+
+| variant | arm | pairs | median ratio | range | faster in | sign-test p |
+|---|---|---:|---:|---:|---:|---:|
+| probe | fast | 6 | 0.500 | 0.500-0.500 | 6 of 6 | 0.0312 |
+| probe_half | fast | 6 | 0.500 | 0.500-0.500 | 6 of 6 | 0.0312 |
+
+the pooled design is computed over both runs' rounds: true
+the pooled report names each run and its rounds: true
+the pooled cells are numbered through: true
+three runs are pooled as two are: true
+budgeted runs that stopped at different rounds are pooled, each with how it ended: true
+the checkout's commit, the executable's path and the session's variables may differ: true
+a pooled report names every commit its executables came from: true
+one executable is the same however the command line names it: true
+each arm's commits are named whichever run is given first: true
+not pooled: another executable: true
+not pooled: another executable for one arm: true
+not pooled: no executable digest in either: true
+not pooled: another backend: true
+not pooled: other common arguments: true
+not pooled: other arm arguments: true
+not pooled: another arm environment: true
+not pooled: another reference arm: true
+not pooled: another common environment: true
+not pooled: other content in a stated file: true
+not pooled: another reader: true
+not pooled: another cell cap: true
+not pooled: another box (host): true
+not pooled: another box (system): true
+not pooled: another box (cpu): true
+not pooled: another runtime control: true
+not pooled: another toolchain variable: true
+not pooled: another kernel compiler: true
+not pooled: an unidentified kernel compiler: true
+not pooled: a manifest key this reader does not know: true
+not pooled: a key only one run records, as null: true
+not pooled: a manifest lacking a compared key: true
+not pooled: an arm that resolved a setting differently: true
+not pooled: one run given twice, or with its copy: true
+two runs whose cells read alike are told apart by when they started: true
+an incomplete run among the pooled ones is a fault of the pooled report: true
+not pooled: a run interrupted before it recorded its kernel compiler: true
 a failing cell fails the run: true
 ## Verdict
 
@@ -114,6 +185,8 @@ a runner's result line is read as one unchecked variant per metric, in seconds: 
 | slow | 2 | 1 | (reference) |
 | fast | 2 | 1 | identical |
 
+pooled runner results compare the parity losses of every run's cells: true
+not pooled: other metrics: true
 a metric that is no time field is refused: true
 a cell printing no result line fails a record-reading run: true
 a cell past its cap is recorded as timed out and fails the run: true

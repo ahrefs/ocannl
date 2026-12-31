@@ -8,13 +8,18 @@ configuration records and result lines come from the library code a bench uses. 
 the driver exists to clear are planted first -- OCANNL_*, BENCH_* and OMP_* variables, and an
 `ocannl_config` above the output directory -- and the cells must not see them.
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import types
 
 driver_path, probe, design_golden = (Path(a).resolve() for a in sys.argv[1:4])
 sys.path.insert(0, str(driver_path.parent))  # the driver's own imports live beside it
@@ -54,6 +59,15 @@ claim("design_orders reproduces every row of Bench_design's ORDERS table",
       all(bc.design_orders(arms, batches)[b] == order for arms, batches, b, order in rows))
 claim("an odd round count is refused", refused(lambda: bc.design_orders(3, 5)))
 claim("no arms is refused", refused(lambda: bc.design_orders(0, 2)))
+claim("a budgeted run's order is balanced after every whole block, wherever it stops",
+      all(bc.cells.design_balance(arms, bc.cells.budget_orders(arms, 40)[:n])[:2] == (True, True)
+          for arms in range(1, 7) for n in range(bc.cells.exact_batches(arms), 41,
+                                                 bc.cells.exact_batches(arms))))
+claim("every pair of a budgeted run is mirrored, and an odd round count is refused",
+      all(order[::-1] == orders[b + 1] for arms in range(1, 7)
+          for orders in [bc.cells.budget_orders(arms, 40)]
+          for b, order in enumerate(orders) if b % 2 == 0)
+      and refused(lambda: bc.cells.budget_orders(3, 41)))
 
 # --- The record reader, on the shapes Utils.config_record_to_json prints. ------------------------
 cr = bc.config_records
@@ -197,6 +211,10 @@ with tempfile.TemporaryDirectory() as scratch:
                                "cc", "--out", str(scratch / out), *argv], env=env,
                               capture_output=True, text=True)
 
+    def drive_exes(out, *argv):
+        return subprocess.run([sys.executable, str(driver_path), "--backend", "cc", "--out",
+                               str(scratch / out), *argv], env=env, capture_output=True, text=True)
+
     # The stream and the function are one list: the probe's [records] mode prints
     # Utils.resolved_config on stdout, after the same run streamed it on stderr.
     (scratch / "direct").mkdir()
@@ -291,6 +309,253 @@ with tempfile.TemporaryDirectory() as scratch:
     if (scratch / "unknown_pair").exists():
         raise SystemExit("an unknown arm started a run")
 
+    # --- A time budget (gh-ocannl-3185), on a clock only the cells move. ----------------------------
+    def budgeted(out, cost, *argv, stop_at=None, finish=0):
+        """`main` in this process over real cells, where cell `i` takes `cost(i)` seconds and each
+        arm's compiler lookup after the cells `finish`."""
+        clock, ran = [1000.0], []
+        run_in_group = bc.cells.run_in_group
+
+        def timed(cmd, *rest):
+            if cmd[0] != str(probe):
+                clock[0] += finish  # ocamlc -config
+                return run_in_group(cmd, *rest)
+            if len(ran) == stop_at:
+                raise KeyboardInterrupt
+            status = run_in_group(cmd, *rest)
+            clock[0] += cost(len(ran))
+            ran.append(cmd)
+            return status
+        fake = types.SimpleNamespace(monotonic=lambda: clock[0])
+        printed = io.StringIO()
+        bc.time = bc.cells.time = fake
+        bc.cells.run_in_group = timed
+        bc.cells.install_cancellation = lambda _driver: None
+        try:
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+                status = bc.main(["--exe", str(probe), "--backend", "cc", "--out",
+                                  str(scratch / out), "--arm", "slow=0.004", "--arm", "fast=0.002",
+                                  *argv])
+        except KeyboardInterrupt:
+            status = "interrupted"
+        finally:
+            bc.time = bc.cells.time = time
+            bc.cells.run_in_group = run_in_group
+        return status, printed.getvalue(), len(ran)
+
+    def report_dirs(*dirs):
+        return subprocess.run([sys.executable, str(driver_path), "report",
+                               *(str(scratch / d) for d in dirs)], capture_output=True, text=True)
+
+    def rounds_line(text):
+        return next((l for l in text.splitlines() if l.startswith("- rounds: ")), None)
+
+    # Two arms: a pair of rounds is four cells.
+    status, text, ran = budgeted("budget", lambda _: 5, "--rounds", "40", "--budget", "110")
+    print(rounds_line(text))
+    claim("a run under a budget ends at the last whole pair that fits, clean",
+          status == 0 and ran == 20 and "2 arm(s) x 10 rounds" in text
+          and "- every cell clean" in text)
+    saved = json.loads((scratch / "budget/manifest.json").read_text())
+    claim("its manifest states the rounds that were run",
+          saved["rounds"] == len(saved["orders"]) == 10
+          and saved["budget"] == {"seconds": 110.0, "max_rounds": 40, "elapsed_s": 100.0})
+    again = report_dirs("budget")
+    claim("its report re-renders as it was printed", again.returncode == 0 and again.stdout == text)
+    status, text, ran = budgeted("budget_exact", lambda _: 5, "--rounds", "40", "--budget", "100")
+    claim("a pair that would end on the budget is run", ran == 20)
+    status, text, ran = budgeted("budget_slow", lambda i: 8 if 4 <= i < 8 else 5, "--rounds", "40",
+                                 "--budget", "100")
+    print(rounds_line(text))
+    claim("the longest pair so far is the forecast, not the last one", status == 0 and ran == 12)
+    status, text, ran = budgeted("budget_first", lambda _: 30, "--rounds", "40", "--budget", "100")
+    print(rounds_line(text))
+    claim("the first pair is run whole, and an overrun is stated", status == 0 and ran == 4)
+    status, text, ran = budgeted("budget_ample", lambda _: 5, "--rounds", "2", "--budget", "1000")
+    print(rounds_line(text))
+    claim("--rounds is the most a budget runs", status == 0 and ran == 4)
+    status, _, ran = budgeted("budget_cut", lambda _: 5, "--rounds", "4", "--budget", "1000",
+                              stop_at=4)
+    cut = report_dirs("budget_cut")
+    claim("a budgeted run that was interrupted reads as incomplete, not as stopped by its budget",
+          status == "interrupted" and ran == 4 and cut.returncode == 1
+          and "the saved run is incomplete: 4 of 8 planned cells have no record" in cut.stdout)
+    late = drive("budget_late", "--budget", "0.000000001")
+    claim("a budget used up before the first pair runs no cell, says so, and reads as incomplete",
+          late.returncode == 1 and "no cell was run" in late.stderr
+          and not (scratch / "budget_late/cells").exists()
+          and "is incomplete: 6 of 6 planned" in report_dirs("budget_late").stdout)
+    status, text, ran = budgeted("budget_finish", lambda _: 5, "--rounds", "2", "--budget", "100",
+                                 finish=30)
+    claim("the time a run took includes the compiler lookup after its cells",
+          status == 0 and "the run took 80.0 s" in text)
+    claim("a budget that is no positive time is refused",
+          all(drive("budget_bad", f"--budget={b}").returncode != 0
+              and not (scratch / "budget_bad").exists() for b in ("0", "-5", "nan", "inf")))
+
+    # --- Pooling two runs (gh-ocannl-3185). -----------------------------------------------------
+    second = drive("ab2", "--rounds", "2", "--arm", "slow=0.004",
+                   "--arm", "fast=0.002 --ocannl_autotune_timing=isolated")
+    claim("a second run of the same arms is clean", second.returncode == 0)
+
+    def edited(name, source="ab2", manifest=None, records=None, keep=None):
+        """A copy of a finished run as another run, its manifest and records passed through edits."""
+        shutil.copytree(scratch / source, scratch / name)
+        m = json.loads((scratch / name / "manifest.json").read_text())
+        rs = [json.loads(l) for l in (scratch / name / "cells.jsonl").read_text().splitlines()]
+        m["started"] += name
+        for r in rs:
+            r["wall_s"] += 1
+            if records is not None:
+                records(r)
+        if manifest is not None:
+            manifest(m)
+        (scratch / name / "manifest.json").write_text(json.dumps(m))
+        (scratch / name / "cells.jsonl").write_text(
+            "".join(json.dumps(r) + "\n" for r in rs[:keep]))
+        return name
+
+    # The second window is three times slower: only a pairing within each run's rounds keeps 0.5.
+    def slower(r):
+        r["results"] = [[v, 3 * s, c, n] for v, s, c, n in r["results"]]
+    pooled = report_dirs("ab", edited("ab2_slower", records=slower))
+    claim("two runs of the same binaries and settings are pooled", pooled.returncode == 0)
+    print(pooled.stdout[pooled.stdout.index("## Times per run"):pooled.stdout.index("## Modes")],
+          end="")
+    claim("the pooled design is computed over both runs' rounds",
+          "2 arm(s) x 6 rounds; every pair exchanged: true; position histograms equal: true"
+          in pooled.stdout)
+    claim("the pooled report names each run and its rounds",
+          [l.split(", started")[0] for l in pooled.stdout.splitlines()
+           if l.startswith("- pooled run")]
+          == [f"- pooled run {bc.display_value(str(scratch / d))}: rounds {rs}, cells from {c}, commit "
+              + bc.display_value(manifest["commit"])
+              for d, rs, c in (("ab", "0-3", 0), ("ab2_slower", "4-5", 8))])
+    claim("the pooled cells are numbered through",
+          [row.split("|")[1:3] for row in pooled.stdout[pooled.stdout.index("## Cells"):].splitlines()
+           if row.startswith("| ") and row[2].isdigit()]
+          == [[f" {c} ", f" {c // 2} "] for c in range(12)])
+    three_runs = report_dirs("ab", "ab2", "ab2_slower")
+    claim("three runs are pooled as two are",
+          three_runs.returncode == 0 and "2 arm(s) x 8 rounds" in three_runs.stdout)
+    budget_pool = report_dirs("budget", "budget_slow")
+    claim("budgeted runs that stopped at different rounds are pooled, each with how it ended",
+          budget_pool.returncode == 0 and "2 arm(s) x 16 rounds" in budget_pool.stdout
+          and rounds_line(budget_pool.stdout) is None
+          and all(f"; {n} run of at most 40 under --budget" in budget_pool.stdout for n in (10, 6)))
+
+    def other_names(m):
+        m.update(commit="0" * 40, executable="/elsewhere/bench.exe", cleared=["BENCH_OTHER"],
+                 environment_names=["SSH_TTY"])
+    other = report_dirs("ab", edited("ab2_names", manifest=other_names))
+    claim("the checkout's commit, the executable's path and the session's variables may differ",
+          other.returncode == 0)
+    claim("a pooled report names every commit its executables came from",
+          any(l.startswith("- commit: ") and "0" * 40 in l and "a prebuilt binary" in l
+              for l in other.stdout.splitlines()))
+
+    # One executable, named through either option and under two names, by the driver itself.
+    twin = scratch / ("renamed_" + probe.name)
+    shutil.copy2(probe, twin)
+    sharing = ("--rounds", "2", "--arm", "slow=0.004", "--arm", "fast=0.002")
+    for out, *exes in (("exe_one", "--exe", probe), ("exe_two", "--exe", twin),
+                       ("exe_same", "--exe", probe, "--arm-exe", f"fast={probe}"),
+                       ("exe_copy", "--exe", probe, "--arm-exe", f"fast={twin}"),
+                       ("exe_arms", "--arm-exe", f"slow={twin}", "--arm-exe", f"fast={probe}")):
+        if drive_exes(out, *map(str, exes), *sharing).returncode:
+            raise SystemExit(f"FAIL: {out} did not run")
+    claim("one executable is the same however the command line names it",
+          all(report_dirs(a, b).returncode == 0
+              for a, b in (("exe_one", "exe_two"), ("exe_same", "exe_copy"),
+                           ("exe_copy", "exe_same"), ("exe_one", "exe_arms"))))
+
+    # ab.py names a commit for each arm; a direct run of the same executables names none.
+    def revisions(m):
+        for arm, commit in zip(m["arms"], ("a" * 40, "b" * 40)):
+            arm["commit"] = commit
+    edited("exe_revisions", source="exe_arms", manifest=revisions)
+    claim("each arm's commits are named whichever run is given first",
+          all(f"- executable ({arm}): {commit}, sha256" in report_dirs(*dirs).stdout
+              for dirs in (("exe_arms", "exe_revisions"), ("exe_revisions", "exe_arms"),
+                           ("exe_one", "exe_revisions"))
+              for arm, commit in (("slow", "a" * 40), ("fast", "b" * 40))))
+
+    def not_pooled(label, said, first="ab", **edits):
+        run = report_dirs(first, edited("ab2_" + "".join(c if c.isalnum() else "_" for c in label),
+                                        source="ab2" if first == "ab" else first, **edits))
+        claim(f"not pooled: {label}",
+              run.returncode == 2 and not run.stdout and "not pooled" in run.stderr
+              and said in run.stderr)
+
+    def setting(key, value):
+        return lambda m: m.__setitem__(key, value)
+
+    def entry(key, k, value):
+        return lambda m: m[key].__setitem__(k, value)
+
+    def arm_entry(k, value):
+        return lambda m: m["arms"][1].__setitem__(k, value)
+    not_pooled("another executable", "differ in arm slow.executable_sha256",
+               manifest=setting("executable_sha256", "0" * 64))
+    not_pooled("another executable for one arm", "differ in arm fast.executable_sha256",
+               manifest=arm_entry("executable_sha256", "0" * 64))
+    edited("undigested", manifest=setting("executable_sha256", None))
+    not_pooled("no executable digest in either", "records no sha256", first="undigested")
+    not_pooled("another backend", "differ in backend", manifest=setting("backend", "multidev_cc"))
+    not_pooled("other common arguments", "differ in common_args",
+               manifest=setting("common_args", ["x"]))
+    not_pooled("other arm arguments", "differ in arm fast.args", manifest=arm_entry("args", ["0.002"]))
+    not_pooled("another arm environment", "differ in arm fast.env.OMP_NUM_THREADS",
+               manifest=arm_entry("env", {"OMP_NUM_THREADS": "2"}))
+    not_pooled("another reference arm", "differ in arms", manifest=lambda m: m["arms"].reverse())
+    not_pooled("another common environment", "differ in common_env.OMP_NUM_THREADS",
+               manifest=setting("common_env", {"OMP_NUM_THREADS": "2"}))
+    not_pooled("other content in a stated file", "differ in stated_files./f",
+               manifest=setting("stated_files", {"/f": "0" * 64}))
+    not_pooled("another reader", "does not record metrics", manifest=setting("reader", "record"))
+    not_pooled("another cell cap", "differ in cell_timeout_s", manifest=setting("cell_timeout_s", 5))
+    for key in ("host", "system", "cpu"):
+        not_pooled(f"another box ({key})", f"differ in {key}", manifest=setting(key, "other"))
+    not_pooled("another runtime control", "differ in runtime_controls.CUDA_LAUNCH_BLOCKING",
+               manifest=entry("runtime_controls", "CUDA_LAUNCH_BLOCKING", "0"))
+    not_pooled("another toolchain variable", "differ in environment_values.CFLAGS",
+               manifest=entry("environment_values", "CFLAGS", "-O0 -other"))
+    not_pooled("another kernel compiler", "differ in kernel_compilers.fast",
+               manifest=entry("kernel_compilers", "fast", {"command": "", "resolved": "/cc",
+                                                           "sha256": "0" * 64}))
+    not_pooled("an unidentified kernel compiler", "does not know arm fast's kernel compiler",
+               manifest=entry("kernel_compilers", "fast", {"error": "none"}))
+    not_pooled("a manifest key this reader does not know", "differ in later_setting",
+               manifest=setting("later_setting", "on"))
+    not_pooled("a key only one run records, as null", "differ in later_setting",
+               manifest=setting("later_setting", None))
+    not_pooled("a manifest lacking a compared key", "does not record stated_files",
+               manifest=lambda m: m.pop("stated_files"))
+    not_pooled("an arm that resolved a setting differently",
+               "arm fast: ocannl_autotune_bound_pruning resolved differently",
+               records=lambda r: r["config"]["autotune_bound_pruning"].__setitem__(
+                   "value", "true" if r["arm"] == "fast" else "false"))
+    shutil.copytree(scratch / "ab", scratch / "ab_copy")
+    for name in ("undated", "undated_copy"):
+        edited(name, manifest=lambda m: m.pop("started"))
+    claim("not pooled: one run given twice, or with its copy",
+          all(run.returncode == 2 and "are the same run" in run.stderr
+              for run in (report_dirs("ab", "ab"), report_dirs("ab", "ab_copy"),
+                          report_dirs("ab2", "ab", "ab_copy"),
+                          report_dirs("undated", "undated_copy"))))
+    claim("two runs whose cells read alike are told apart by when they started",
+          report_dirs("ab2", edited("ab2_alike", manifest=lambda m: None)).returncode == 0
+          and report_dirs("ab2_alike", edited("ab2_alike2", manifest=lambda m: None)).returncode
+          == 0)
+    partial = report_dirs("ab", edited("ab2_partial", keep=3))
+    claim("an incomplete run among the pooled ones is a fault of the pooled report",
+          partial.returncode == 1
+          and "is incomplete: 1 of 4 planned cells have no record" in partial.stdout)
+
+    interrupted = report_dirs("budget", "budget_cut")
+    claim("not pooled: a run interrupted before it recorded its kernel compiler",
+          interrupted.returncode == 2 and "does not record kernel_compilers" in interrupted.stderr)
+
     bad = drive("bad", "--rounds", "2", "--arm", "ok=0.001", "--arm", "fails=fail",
                 "--arm", "nonfinite=nonfinite")
     claim("a failing cell fails the run", bad.returncode == 1)
@@ -342,10 +607,6 @@ with tempfile.TemporaryDirectory() as scratch:
           and drive("ocannl_arm", "--arm", "a=OCANNL_BACKEND=cc 1").returncode == 2
           and not (scratch / "ocannl_env").exists() and not (scratch / "ocannl_arm").exists())
 
-    def drive_exes(out, *argv):
-        return subprocess.run([sys.executable, str(driver_path), "--backend", "cc", "--out",
-                               str(scratch / out), *argv], env=env, capture_output=True, text=True)
-
     paired = drive_exes("arm_exe", "--rounds", "2", "--arm-exe", f"one={probe}",
                         "--arm-exe", f"two={probe}", "--arm", "two=0.002")
     paired_manifest = json.loads((scratch / "arm_exe/manifest.json").read_text())
@@ -370,6 +631,20 @@ with tempfile.TemporaryDirectory() as scratch:
                   for r in record_records))
     section = record.stdout[record.stdout.index("## Parity losses"):]
     print(section[:section.index("## Resolved configuration")], end="")
+    drive("record2", "--rounds", "2", "--reader", "record", "--metric", "step_ms.p50",
+          "--metric", "compile_s", "--arm", "slow=record:4", "--arm", "fast=record:2")
+    # One arm of the second run trains to other losses: read from that run's own streams.
+    for stream in (scratch / "record2/cells").glob("*-fast/stdout"):
+        text = stream.read_text()
+        stream.write_text(text.replace("1.25", "1.5"))
+        if stream.read_text() == text:
+            raise SystemExit("FAIL: the probe's losses were not edited")
+    record_pool = report_dirs("record", "record2")
+    claim("pooled runner results compare the parity losses of every run's cells",
+          record_pool.returncode == 0 and "| slow | 4 | 1 | (reference) |" in record_pool.stdout
+          and "| fast | 4 | 2 | DIFFERENT |" in record_pool.stdout)
+    not_pooled("other metrics", "differ in metrics", first="record",
+               manifest=setting("metrics", ["step_ms.p50"]))
     claim("a metric that is no time field is refused",
           drive("record_bad", "--reader", "record", "--metric", "timed_steps").returncode == 2
           and drive("metric_alone", "--metric", "step_ms.p50").returncode == 2)
