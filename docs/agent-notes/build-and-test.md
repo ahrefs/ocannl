@@ -4457,8 +4457,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   backend so each gets its own run cap and record. On `rog-nv-linux` CUDA, shard 0 took 644 s
   in a combined batch at `-j 8` versus 357 s at `-j 1` (gh-ocannl-2879). Dune's training lock
   already prevents the shards in one build from overlapping.
-  Each shard has a 900 s bound. Prefer `minix-amd-linux` for HIP because individual shards
-  took 295–425 s there on unified memory and up to 834 s on discrete HIP on `tuf-amd-linux`.
+  Each shard has a 1500 s bound (gh-ocannl-3198; what it is made of: the comment above the shards
+  in `test/operations/dune`). Prefer `minix-amd-linux` for HIP because individual shards
+  took 295–425 s there on unified memory, and on discrete HIP on `tuf-amd-linux` 682–762 s in
+  one series and up to 1020 s while other work ran.
   The inventory report's `slow HIP batches on minix-amd-linux`
   section gives estimates for the widened oracle shards, the scope generator and the two scratch
   tests (`slow-hip_scratch_budget` and `slow-hip_scratch_tune_survives`) on unified memory.
