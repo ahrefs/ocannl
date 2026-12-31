@@ -1187,6 +1187,88 @@ if harness_leg 'preflight checks fleet test-run argv before scheduling #owed-run
   fi
 fi
 
+# gh-ocannl-3267: `preflight` before the leg and `leg-record` after it read the same request words,
+# so each row asks both and wants one answer. A refused row's effective command is one a record
+# covers, so only the request can refuse it.
+owed_cap_leg() {
+  local cap_head cap_url cap_leg_file cap_run words request effective want rec n=0 bad=
+  local TEST_CAP_DEFAULT RUN_CAP_DEFAULT SLOW_RUN_CAP_DEFAULT TRAIN_RUN_CAP_DEFAULT
+  . "$HERE/per-test-cap.sh"
+  if ! fixture owed-cap || ! git -C "$R" checkout -q side ||
+     ! cp "$HERE/owed-run-report.sh" "$R/tools/" || ! commit_on side; then
+    harness_abandon 'could not create the capped-run fixture'
+    return
+  fi
+  cap_head=$(git -C "$R" rev-parse HEAD)
+  cap_url=$TMP/owed-cap.git cap_leg_file=$TMP/cap-leg-rec
+  touch "$cap_leg_file"
+  git init -q --bare "$cap_url" && git -C "$R" push -q "$cap_url" "$cap_head^:refs/heads/master" ||
+    { harness_abandon 'could not create the capped-run record repository'; return; }
+  # WANT|WORDS after `run --expect-backend cc`|the dune argv the run records
+  while IFS='|' read -r want words effective; do
+    n=$((n + 1))
+    # shellcheck disable=SC2086 # the request's words, split on purpose
+    set -- $words
+    owed "$cap_url" preflight run --expect-backend cc "$@"
+    # As tools/test-run.sh writes the request's words.
+    request=$(printf '%q ' "$@")
+    cap_run=$(rundir "cap-$n" 0 '' cc "$effective" "$cap_head")
+    printf '%s\n' "$cap_leg_file" >"$cap_run/fleet-leg-run-record"
+    printf '%s\n' "$request" >"$cap_run/fleet-leg-command"
+    git -C "$R" push -q "$cap_url" ":refs/owed-runs/$cap_head" 2>/dev/null
+    (cd "$R" && PATH=$TMP/gitbin:$SYS_PATH OCANNL_TOOL_OWED_RUN_URL=$cap_url \
+      OCANNL_TOOL_OWED_RUN_PUSH_BACKOFF=0 FLEET_LEG_RECEIPT_DIR=$cap_run \
+      ./tools/owed-run-report.sh "$cap_leg_file" fixture-req "$cap_head") >"$TMP/cap-out" 2>&1
+    if [ -n "$(git -C "$R" ls-remote "$cap_url" "refs/owed-runs/$cap_head")" ]; then rec=0
+    elif grep -qF 'ineligible leg:' "$TMP/cap-out"; then rec=1
+    else rec="neither: $(cat "$TMP/cap-out")"; fi
+    [ "$orc/$rec" = "$want/$want" ] || bad="$bad [$words: preflight $orc, leg-record $rec, want $want]"
+  done <<ROWS
+0|--cap 7200 build @runtest -j 6|build @runtest -j 6
+0|--cap $RUN_CAP_DEFAULT runtest|runtest
+0|--cap $TRAIN_RUN_CAP_DEFAULT build @runtest @train|build @runtest @train
+0|--cap $TRAIN_RUN_CAP_DEFAULT build @test/training/train-a|build @test/training/train-a
+0|--cap $SLOW_RUN_CAP_DEFAULT build @runtest @test/operations/slow-a|build @runtest @test/operations/slow-a
+1|--cap $((RUN_CAP_DEFAULT - 1)) build @runtest|build @runtest
+1|--cap $((TRAIN_RUN_CAP_DEFAULT - 1)) build @runtest @train|build @runtest @train
+1|--cap $((TRAIN_RUN_CAP_DEFAULT - 1)) build @test/training/train-a|build @test/training/train-a
+1|--cap $((SLOW_RUN_CAP_DEFAULT - 1)) build @slow @train|build @slow @train
+1|--cap $((SLOW_RUN_CAP_DEFAULT - 1)) build @runtest @test/operations/slow-a|build @runtest @test/operations/slow-a
+1|--cap 0 build @runtest|build @runtest
+1|--cap 07200 build @runtest|build @runtest
+1|--cap=7200 build @runtest|build @runtest
+1|--cap 7200 --cap 60 build @runtest|build @runtest
+1|build @runtest --cap 7200|build @runtest
+1|--cap 7200|runtest
+1|--cap 7200 --test-cap 7200 build @runtest|build @runtest
+1|--cap 7200 --targets-file list build|build @runtest
+1|--cap 7200 build @runtest --force|build @runtest
+1|--cap 7200 build @test/operations/runtest-x|build @runtest
+1|--cap 7200 build @runtest @test/operations/runtest-x|build @runtest
+1|--cap 7200 runtest test/operations|runtest
+ROWS
+  if [ -z "$bad" ] && [ "$n" = 22 ]; then
+    report 0 'preflight and leg-record accept only a --cap that does not shorten the run, and nothing that changes its targets'
+  else
+    report 1 'preflight and leg-record accept only a --cap that does not shorten the run, and nothing that changes its targets' "$n rows;$bad"
+  fi
+  bad=
+  owed "$cap_url" preflight run --expect-backend cc --cap 60 build @runtest
+  grep -qF -- "--cap 60 is below the ${RUN_CAP_DEFAULT}s" "$TMP/owed-out" || bad="$bad [short: $(cat "$TMP/owed-out")]"
+  for words in '--cap 7200 --expect-backend cc build @runtest' '--expect-backend cc build @runtest --cap 7200'; do
+    # shellcheck disable=SC2086 # the request's words, split on purpose
+    owed "$cap_url" preflight run $words
+    [ "$orc" = 1 ] && grep -qE -- "run --expect-backend cc \[?--cap N\]? DUNE_ARGS" "$TMP/owed-out" ||
+      bad="$bad [$words: exit $orc, $(cat "$TMP/owed-out")]"
+  done
+  rm "$R/tools/per-test-cap.sh"
+  owed "$cap_url" preflight run --expect-backend cc --cap 7200 build @runtest
+  [ "$orc" = 2 ] || bad="$bad [default caps unreadable: exit $orc]"
+  if [ -z "$bad" ]; then report 0 'a refused cap names the least one or the accepted form, and unreadable defaults are no verdict'
+  else report 1 'a refused cap names the least one or the accepted form, and unreadable defaults are no verdict' "$bad"; fi
+}
+harness_leg_run 'a leg asked for with a longer run cap is credited, a shorter one is not #owed-run-preflight #owed-cap' owed_cap_leg
+
 if harness_leg 'list classifies remote records and fails closed without changing refs #owed-run #owed-run-list'; then
   R=$APART
   list_remote=$TMP/owed-list.git

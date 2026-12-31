@@ -18,6 +18,11 @@
 # every test-run.sh run directory keeps (see its explicit_trace_file).
 TEST_CAP_DEFAULT=1500
 
+# tools/test-run.sh's run cap for a batch that reaches neither the slow nor the
+# training aliases. tools/owed-run.sh reads the three run caps too: the least
+# `--cap` it credits is the one its targets get by default (gh-ocannl-3267).
+RUN_CAP_DEFAULT=$((60 * 60))
+
 # A portable slow-suite/run-unit budget (gh-ocannl-2091), shared by test-run
 # and sweep --slow. The cold Metal unit already took about 10.4ks before the
 # widen oracle added 612s of action work. Four hours leaves about an hour

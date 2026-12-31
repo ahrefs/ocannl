@@ -5679,7 +5679,7 @@ case $sub in
         fleet_leg_cmd=$(printf '%q ' "${@:3}")
       fi
     fi
-    cap=${OCANNL_TOOL_TEST_CAP:-3600}
+    cap=${OCANNL_TOOL_TEST_CAP:-$RUN_CAP_DEFAULT}
     cap_default=${OCANNL_TOOL_TEST_CAP:+explicit}
     # Empty is the default, which `_resolve` decides once it knows the batch
     # (plan_test_cap); a value here is explicit and applies to any batch.
