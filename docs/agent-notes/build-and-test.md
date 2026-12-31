@@ -1422,35 +1422,53 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   fixture that never becomes ready fails and ends its leg, never the harness. A launcher that
   keeps HUP ignored on purpose (`nohup`) is right to: the fix belongs in the fixture, not in
   the callers.
-- The harness of `tools/test-run.sh` is six members over one shared file (gh-ocannl-2002). As one
+- The harness of `tools/test-run.sh` is several members over one shared file (gh-ocannl-2002;
+  sixteen since gh-ocannl-3250, below). As one
   file, `tools/test-test-run.sh` was some 70 legs and 764 s on macbook-pro (735 s on mac-studio), 70%
   of the shell tier, and every path its text named reached all of it. The leg clock showed no
   leg to cut (`OCANNL_TOOL_HARNESS_LEG_TIMES=FILE`, `scripts/harness-support.sh`: every gate
   appends `SECONDS<TAB>HARNESS<TAB>LEG` for the stretch that ended, charged to the gate that
   opened it): the slowest four were 71, 67, 65 and 62 s, in four groups, and half of the whole
   is fixtures waiting (371 CPU-seconds). So the split buys reach and time, not fewer checks.
-  Reach: an edit of a member (`tools/test-test-run-NAME.sh`: `options`, `digest`, `devices`,
-  `lifecycle`, `last`, `bisect`, 86 to 165 s each) reaches that member, where any edit of the
-  one file reached all 764 s; `tools/test-run.sh` and `tools/test-test-run-common.sh` still
-  reach all six, since every leg runs the script. Time: `tools/test-harnesses.sh --jobs N` runs
+  Reach: an edit of a member (`tools/test-test-run-NAME.sh`) reaches that member, where any edit
+  of the one file reached all 764 s; `tools/test-run.sh` and `tools/test-test-run-common.sh` still
+  reach every one, since every leg runs the script. Time: `tools/test-harnesses.sh --jobs N` runs
   up to N members at once, each one's output kept and printed whole in the manifest's order, so
-  the six take 165 s beside one another and the whole shell tier 301 s at `--jobs 4` against
+  the first six members took 165 s beside one another and the whole shell tier 301 s at `--jobs 4` against
   1066 s one at a time (macbook-pro, a shared box at load 2 to 25; shared-box numbers, not a
   measurement). CI's `harnesses` job and the merge build pass `--jobs 4`; the default stays one
   at a time, live. What a member shares is `tools/test-test-run-common.sh`, sourced: the
   options, the hermetic environment, the subject, and the fixtures legs of more than one member
   read, as STAGES. `shared_through NAME` ahead of a leg runs every stage not yet run up to NAME,
   in the one order the legs were written against, so a leg starts from what it started from in
-  the one file: the split moved no check (the PASS and SKIP lines of the six are those of the
-  one file, plus each member's own extraction lines and closing leg). A fixture only one member
+  the one file: neither split moved a check (the PASS and SKIP lines of the members are those of
+  the one file, plus each member's own extraction lines and closing leg). A fixture only one member
   reads sits in that member; one a second member comes to need moves to the common file as a
-  stage. The exception is `shared_queued`, called directly by `options` and `last` so other
-  members need not stage three extra checkouts.
+  stage. The exception is `shared_queued`, called directly by `stop`, `last`, `queued` and
+  `roots` so other members need not stage three extra checkouts.
   Leg numbers are the harness's, unchanged, so a member's are not consecutive; leg 70
   (no device probe leaks from a leg that faked one) closes every member. `tools/test-test-run.sh`
   is now the one command for a person: it runs every member, or with `--only` the members
   whose `--list-legs` shows a leg the selector matches, so `--only '^81:'` needs no member's
   name (leg 105 pins it); it takes no slot and is no member of the tier.
+- What sets the length of the merge build's harness tier (gh-ocannl-3250): its longest member, or
+  its members' seconds over `SHELL_JOBS`, whichever is more. By 2026-12-30 three members of the
+  harness of `tools/test-run.sh` had grown past 300 s, and a merge that reached them through a
+  note and a golden (staging#3335) spent 334 s here, 320 of them in `options`. They are sixteen
+  members now, by what a leg tests: `stop`, `options`, `aliases`, `prepush`, `digest`, `actions`,
+  `repeat`, `width`, `devices`, `cancel`, `lifecycle`, `last`, `queued`, `roots`, `subject`,
+  `bisect`. Four at once on tuf-amd-linux, load 6 to 9 (shared-box numbers), the longest went from
+  362 s to 115 s (`prepush`, one leg). A change that reaches few members gains most. One that
+  reaches many gains about a tenth, since there the sum decides: about 670 s for staging#3286's
+  33 members, against 740 s, with the longest member of the whole tier,
+  `tools/test-mutation-run.sh`, at 236 s. So split a member when it is what a common change waits
+  for, and otherwise cut work. A file one or two legs read is declared for them
+  (`# affected-reads: PATH --only 'ERE'`) and its name written in two parts in the code, since
+  what the text names reaches every leg: this note costs legs 36f and 36g of `digest`, and
+  `codegen_text_inventory.expected` leg 119 of `aliases`. A leg that moves can lose a file it
+  derives rather than names, where only a neighbour's text named it: leg 58 lost its two backend
+  readers so. `strace -f -y -e trace=openat` over a member lists the files it opens, to compare
+  with its lines in `harness_census.expected`.
 - The harness of `tools/affected-tests.sh` is split the same way (gh-ocannl-2994):
   `tools/test-affected-tests-NAME.sh` over `tools/test-affected-tests-common.sh`, run from one
   command by `tools/test-affected-tests.sh`, which sources `tools/test-test-run.sh` and so runs
@@ -1593,7 +1611,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   dispatcher's commit pin across a ref move. It also plants a literal stock runner read
   outside the common harness's one default assignment and checks that the member fails.
   Mutation harness leg 25 substitutes a runner with a distinct exit and checks the failure.
-  The six members' historical serial duration was about 760 s on MacBook Pro, recorded
+  The first six members' historical serial duration was about 760 s on MacBook Pro, recorded
   2026-11-07 in the header of `tools/test-harnesses.sh` (a2b1887c1).
 - **Every gated leg must pass run alone** (gh-ocannl-1367). A leg that reads what an EARLIER
   leg's body made (a variable, a file, a lock, an exported mode) passes in every full run and fails
@@ -1630,7 +1648,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   it taking a suffix letter (`80b:`, `40-47b:`); and where the harness header declares its groups
   as `#NAME (LEGS)` (the members of `tools/test-test-run.sh`), each leg closes with a declared group that lists
   its numbers, and each listed number is carried by a leg of that group. A naming defect is an
-  ordinary `FAIL  leg naming: ...`. Gated and alone-clean so far: the six members of
+  ordinary `FAIL  leg naming: ...`. Gated and alone-clean so far: the members of
   `tools/test-test-run.sh`,
   `tools/test-mutation-run.sh`, `tools/test-promote.sh`, `tools/test-machine-verify.sh`,
   `scripts/test-setup-ocaml-env.sh`, the members of `tools/test-merge-build-check.sh`,
@@ -1690,7 +1708,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   in `tools/test-affected-tests.sh` pair their status with the expected UNMAPPED path or
   failed alias-listing diagnostic; the spelling of a helper is no boundary for this rule.
   The three refusal loops in `test-harness-legs-alone.sh`, `test-merge-build-replay.sh`
-  and `test-test-run-options.sh` also match a case-specific reason (gh-ocannl-2109):
+  and `test-test-run-stop.sh` also match a case-specific reason (gh-ocannl-2109):
   ungated/unknown/missing harness, each replay usage error, and each invalid ambient
   state root respectively. Query commands sharing a root validator share that root's
   reason, including its path; `query-error` is read and included in failure detail.
@@ -2066,7 +2084,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   This does not settle gh-ocannl-607: the gap is before any publication, so deriving `last` from the
   run directories would leave it exactly as it was. `list` lists this worktree's runs (by `wt`,
   `--all` for the state root's): the newest entry of a shared root is as likely a sibling
-  checkout's, and an `ls -td` there read one. Legs 99-100 and 105 of `tools/test-test-run-last.sh`.
+  checkout's, and an `ls -td` there read one. Legs 99-100 of
+  `tools/test-test-run-last.sh`, 105 of `tools/test-test-run-queued.sh` and 105d of
+  `tools/test-test-run-roots.sh`.
 - Every liveness question in that script — per pid and per process GROUP — reads process STATE and
   not only the signal, because `kill -0` succeeds on a ZOMBIE exactly as on a live process, and an
   identity token does not rescue the check either: a zombie leader still prints its recorded
@@ -4644,7 +4664,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   recognized disabled aliases rather than replaying a partial set. `bisect` aborts
   with exit 2 when a phase records any disabled aliases, whether its remaining
   targets pass or fail. Leg 120 of
-  `tools/test-test-run-options.sh` uses real Dune: generated disabled aliases disappear
+  `tools/test-test-run-aliases.sh` uses real Dune: generated disabled aliases disappear
   from its listing, while explicit disabled rule aliases remain listed and empty.
 
 - Every rule that diffs a golden — the repo-wide scans, the codegen snapshots, the config-precedence
@@ -5357,7 +5377,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     tier (if narrow), labels saved verdicts FIRST TIER ONLY, and names slow aliases from the
     full default list, link-only ones included. It refuses a non-cross-cutting default verdict:
     otherwise `--referenced-only` is only for mid-change iteration (gh-ocannl-2072).
-    Harness: leg 98 of `tools/test-test-run-options.sh`.
+    Harness: leg 98 of `tools/test-test-run-prepush.sh`.
   - `prepush` names the harness commands the change reaches, and the one command that runs them,
     and runs none (gh-ocannl-1929): a
     change to `scripts/harness-support.sh` listed 18 aliases and no word of the shell tier, and
@@ -5369,10 +5389,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     list, and after a cross-cutting or incomplete refusal or a list with nothing to run, since
     the commands are the caller's to run in each case. They change no exit status; a change
     reaching no harness prints no line (`tensor/shape.ml` beside `AGENTS.md`: none; this note
-    reaches `tools/test-test-run-devices.sh`, which names it), and a failed ask runs nothing (exit 2). Named rather than run, by design: the run is ONE supervised dune
+    reaches legs 36f and 36g of `tools/test-test-run-digest.sh`, whose header declares it), and a failed ask runs nothing (exit 2). Named rather than run, by design: the run is ONE supervised dune
     invocation whose cap, slot kind, device probe, digest and verdict are all read from dune's
     argv and log, a harness is another program with its own verdict lines and minutes of its own
-    (the six members of `tools/test-test-run.sh`), a harness of the runner starts runs of its own in fixture
+    (the members of `tools/test-test-run.sh`), a harness of the runner starts runs of its own in fixture
     worktrees, and `--list` -- a fleet leg's form -- can only carry aliases. So a shell change's
     pre-push is `prepush`, then that closing command, and the rule to run the whole tier before
     pushing a shell change is retired to CI, which runs it on every PR. `--affected` reads
@@ -7864,7 +7884,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   The fleet validates the enclosing slot and reuses it for a CPU batch or a GPU batch
   whose slot number is within the token count. A GPU batch in a slot above that count
   is refused, so a box where every slot is a token can reuse any validated enclosing slot
-  for either kind of batch. Leg 53a of `tools/test-test-run-devices.sh` covers these outcomes.
+  for either kind of batch. Leg 53a of `tools/test-test-run-width.sh` covers these outcomes.
   The slot's wait (600 s, `OCANNL_TOOL_SLOT_WAIT`, at most half of `--cap`) comes out of the cap
   so a refusal returns before the cap's alarm. A refused or unreachable slot yields
   `SLOT REFUSED` and exit 75. `repeat` takes no slot (wrap it
@@ -7893,7 +7913,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   put the assertion on the execution command, for example
   `env OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda build @...`,
   then run `tools/test-run.sh run build @check` for the compile-only step. Leg 88 of
-  `tools/test-test-run-devices.sh` pins these outcomes. Its warning stays clear of the
+  `tools/test-test-run-width.sh` pins these outcomes. Its warning stays clear of the
   words leg 49's width-silence controls grep for (`cap`, `sdma`, `nvidia`, `dxg`).
 - **A tree carrying a backend marker `env_var_deps` refuses is `MARKER REFUSED`, not every
   backend** (the chip from gh-ocannl-1652). A `; ocannl-backend: cuda` with no reason used to make
@@ -8127,7 +8147,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   and `--stop-on-first-error` disable injection. Pass `--no-buffer` explicitly for those
   diagnostics. A single alias may still build parallel dependencies, so use `-j 1` when output
   order matters. This changes no cap or timeout verdict. Real-Dune leg 107 of
-  `tools/test-test-run-options.sh` pins both run-cap and per-test-cap stderr retention.
+  `tools/test-test-run-aliases.sh` pins both run-cap and per-test-cap stderr retention.
 - **A faulted GPU does not fail the tests after it, it hangs them, so `tools/test-run.sh` caps
   each test and probes the device before a GPU batch** (gh-ocannl-1211). On 2026-10-04 tuf's
   gfx1102 took a gfxhub/CPC page fault in `bandwidth_calibration` (the test reported
@@ -8297,7 +8317,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   benchmark output. The runner reads those declarations from top-level, unconditional rules in
   local test-tree `dune` files. The trace still supplies every recorded process and its targets.
   A generator's output does not gain ownership through a test dependency. Leg 80c of
-  `tools/test-test-run-digest.sh` checks that a cold receipt includes its capture producer and
+  `tools/test-test-run-actions.sh` checks that a cold receipt includes its capture producer and
   excludes a generator it actually ran, and that the warm receipt is empty.
 
 ### Skip coverage

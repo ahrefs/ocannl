@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What the members of tools/test-run.sh's harness share (gh-ocannl-2002):
 # sourced by each tools/test-test-run-NAME.sh, never run. The harness was one
-# file of some 70 legs and about 760 s; it is six members so that a change reaches
+# file of some 70 legs and about 760 s; it is several members so that a change reaches
 # the members naming what it touched, and so that tools/test-harnesses.sh
 # --jobs runs them beside one another: half of those seconds are fixtures
 # waiting, not computing. tools/test-test-run.sh runs them from one command.
@@ -59,7 +59,7 @@
 # no stage past its last leg's. A new leg names the last stage it reads; a
 # fixture a second member comes to need moves here as a stage, in its place
 # in shared_stages. The exception is shared_queued, called directly by
-# options and last so other members need not stage three extra checkouts.
+# stop, last, queued and roots so other members need not stage three extra checkouts.
 #
 # The harness is the sibling of scripts/test-setup-ocaml-env.sh, whose leg 1
 # (f) tests the same predicate in the SessionStart hook. Neither is a dune
@@ -679,6 +679,10 @@ said() { # <label> <the whole line stop must have printed>
 }
 }
 
+# Sentences legs of more than one member read.
+refused_verdict="verdict: INVOCATION REFUSED (dune rejected the arguments; nothing ran) (exit 2)"
+q_pp_label="a queued prepush or prefixed launch is in flight; a queued prepush --list is not"
+
 shared_queued() {
 q_runs=$TMP/queued-runs
 q_bin=$TMP/queued-bin
@@ -811,6 +815,84 @@ q_refuse() { # release: end the only outstanding wrapper and drain its guardian
   wait "$q_wrap_pid" 2>/dev/null || rc=$?
   q_wraps=()
   q_drain_guardian "$1" && [ "$released" = 1 ] && [ "$rc" = 75 ]
+}
+q_last() { q "$1" paths run last 2>/dev/null; }
+# An unknown directory intentionally belongs to every possible worktree, but
+# its fixture still has a known state root. Put that identity in EXEC ARGV:
+# exporting it alone would make this wrapper a launch in every parallel fixture.
+q_unknown_chdir() { # state root -> q_unknown argv (the unread operand stays literal)
+  # Only the unread directory goes through -S. The root stays one exact argv
+  # word even when its path holds whitespace (/proc preserves those words).
+  q_unknown=(env -S '-C ${QUEUED_REPO}' "OCANNL_TOOL_TEST_RUNS=$1" tools/test-run.sh run build @red)
+}
+q_release_all() {
+  local w
+  for w in ${q_wraps[@]+"${q_wraps[@]}"}; do
+    touch "${w#*:}"
+    wait "${w%%:*}" 2>/dev/null
+  done
+  q_wraps=()
+}
+q_finished() { local d; d=$(q_last "$1") && [ -f "$d/exit" ] && [ "$d" != "${2:-}" ]; }
+q_under() { # runs root subcommand [argv...]: that checkout's script under the named state root
+  local runs=$1 root=$2
+  shift 2
+  OCANNL_TOOL_TEST_RUNS=$runs PATH=$q_bin:$PATH "$root/tools/test-run.sh" "$@"
+}
+# One wrapper, killed and never released, read from both worktrees under this
+# state root and, unless `-` is wanted, from this worktree under the other
+# (q_other, or Q_OTHER_RUNS); the runs published afterwards clear the
+# sightings it leaves. The wrapper exports Q_ENV_RUNS as its state root, the
+# harness's by default.
+q_case() { # want-root want-sib want-other dir argv...: the statuses wanted in q_root, in q_sib, in q_root under the other root
+  local want_root=$1 want_sib=$2 want_other=$3 dir=$4 pid rc_root out_root rc_sib out_sib other=${Q_OTHER_RUNS:-$q_other}
+  shift 4
+  (cd "$dir" && OCANNL_TOOL_TEST_RUNS=${Q_ENV_RUNS:-$q_runs} PATH=$q_bin:$PATH \
+    exec bash "$q_slot" "$TMP/queued.never" exec -- "$@") >/dev/null 2>&1 &
+  pid=$!
+  q_wraps+=("$pid:$TMP/queued.never") # for the harness's interrupted exit (q_kill_all)
+  sleep .5
+  q_capture "$q_root" status last
+  rc_root=$q_rc out_root=$q_out
+  q_capture "$q_sib" status last
+  rc_sib=$q_rc out_sib=$q_out
+  if [ "$want_other" = - ]; then
+    q_rc=- q_out=
+  else
+    q_under "$other" "$q_root" status last >"$TMP/queued.out" 2>&1
+    q_rc=$?
+    q_out=$(cat "$TMP/queued.out")
+  fi
+  kill -KILL "$pid" 2>/dev/null
+  wait "$pid" 2>/dev/null
+  local w kept=()
+  for w in ${q_wraps[@]+"${q_wraps[@]}"}; do [ "${w%%:*}" = "$pid" ] || kept+=("$w"); done
+  q_wraps=(${kept[@]+"${kept[@]}"})
+  sleep 1.5 # its guardian, alone for a second once its wrapper is gone
+  q "$q_root" run build @ok >/dev/null 2>&1
+  q "$q_sib" run build @ok >/dev/null 2>&1
+  q_under "$other" "$q_root" run build @ok >/dev/null 2>&1
+  if [ -n "${Q_WHY:-}" ]; then
+    if [ "$(grep -c '^queued:' <<<"$out_root")" != 1 ] || ! grep -qF "$Q_WHY" <<<"$out_root"; then
+      q_detail="queued provenance wanted $Q_WHY: $out_root"; return 1
+    fi
+  fi
+  if [ -n "${Q_OTHER_WHY:-}" ]; then
+    if [ "$(grep -c '^queued:' <<<"$q_out")" != 1 ] || ! grep -qF "$Q_OTHER_WHY" <<<"$q_out"; then
+      q_detail="other-root provenance wanted $Q_OTHER_WHY: $q_out"; return 1
+    fi
+  fi
+  [ "$rc_root" = "$want_root" ] && [ "$rc_sib" = "$want_sib" ] && [ "$q_rc" = "$want_other" ] && return 0
+  q_detail="status last beside a queued \`$*\` from $dir: $rc_root in the worktree, $rc_sib in the sibling, $q_rc under the other root (want $want_root, $want_sib, $want_other): $out_root | $out_sib | $q_out"
+  return 1
+}
+queued_cases() { # legs 105, 105d: the state roots and the green runs their cases start from; 1, the leg abandoned
+  q_other=$TMP/queued-other-runs
+  q_home=$TMP/queued-home
+  mkdir -p "$q_other" "$q_home/.ocannl-test-runs"
+  q "$q_root" run build @ok >/dev/null 2>&1 || { harness_abandon "the green run before the env -C cases"; return 1; }
+  q "$q_sib" run build @ok >/dev/null 2>&1 || { harness_abandon "the sibling's green run"; return 1; }
+  q_under "$q_other" "$q_root" run build @ok >/dev/null 2>&1 || { harness_abandon "the green run under the other root"; return 1; }
 }
 }
 
