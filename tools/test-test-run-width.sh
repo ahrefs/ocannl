@@ -566,8 +566,11 @@ if [ -z "$native_detail" ]; then
   plan_lock_runs=$TMP/argv-runs-plan-locked
   mkdir -p "$plan_lock_runs"
   plan_lock=$(OCANNL_TOOL_TEST_RUNS=$plan_lock_runs "$repeat_root/tools/test-run.sh" paths lock)
+  # The holder lives as long as this harness, not for a fixed time: one that ended before a slow plan
+  # reached the lock left it free (gh-ocannl-3263).
   perl -e 'use Fcntl ":flock"; open(my $fh, ">>", $ARGV[0]) or exit 1; flock($fh, LOCK_EX) or exit 1;
-           open(my $r, ">", $ARGV[1]); close $r; sleep 20' "$plan_lock" "$TMP/plan-lock.ready" &
+           open(my $r, ">", $ARGV[1]); close $r;
+           sleep 1 while getppid == $ARGV[2] && kill 0, $ARGV[2]' "$plan_lock" "$TMP/plan-lock.ready" "$$" &
   plan_lock_pid=$!
   for _ in $(seq 1 50); do [ -e "$TMP/plan-lock.ready" ] && break; sleep 0.1; done
   argv_runs=$plan_lock_runs native_probe native-plan-locked "$dxg_absent" "$kfd_small" "$nv_absent" "" plan build @cheap

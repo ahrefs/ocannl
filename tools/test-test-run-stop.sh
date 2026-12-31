@@ -570,8 +570,9 @@ leg_8() {
   perl -e 'use Fcntl ":flock";
            open(my $fh, ">>", $ARGV[0]) or exit 1;
            flock($fh, LOCK_EX | LOCK_NB) or exit 1;
-           $| = 1; print "$$\n"; sleep 60' \
-    "$STOP_WT/.test-run.lock" >"$TMP/no-runs.pid" 2>/dev/null </dev/null &
+           $| = 1; print "$$\n";
+           sleep 1 while getppid == $ARGV[1] && kill 0, $ARGV[1]' \
+    "$STOP_WT/.test-run.lock" "$$" >"$TMP/no-runs.pid" 2>/dev/null </dev/null &
   # Registered in cleanup_fixture's shared slot (tools/test-test-run-common.sh).
   legacy_holder=$!
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
@@ -722,8 +723,9 @@ inherit_start() { # sets inherit_holder, inherit_acquirer, inherit_named_pids, o
            defined(my $kid = fork) or exit 1;
            POSIX::_exit(flock($fh, LOCK_EX | LOCK_NB) ? 0 : 1) if !$kid;
            waitpid($kid, 0) == $kid && $? == 0 or exit 1;
-           $| = 1; print "$$ $kid\n"; sleep 600' \
-    "$inherit_lock" >"$TMP/inherited.pids" 2>/dev/null </dev/null &
+           $| = 1; print "$$ $kid\n";
+           sleep 1 while getppid == $ARGV[1] && kill 0, $ARGV[1]' \
+    "$inherit_lock" "$$" >"$TMP/inherited.pids" 2>/dev/null </dev/null &
   inherit_holder=$!
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     [ -s "$TMP/inherited.pids" ] && break

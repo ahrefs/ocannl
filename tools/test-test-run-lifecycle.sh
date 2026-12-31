@@ -511,12 +511,13 @@ life_owner=$(life paths owner)
 life_lock=$(life paths lock)
 printf '%s\n' "$life_run" >"$life_owner"
 printf '%s\n' "$life_run" >"$life_last"
-life_hold_lock() {
+life_hold_lock() { # held as long as this harness lives, however slow the commands that meet it
   rm -f "$life_prefix.lock-ready"
   perl -MFcntl=:flock -e 'open my $f, ">>", $ARGV[0] or die $!;
     flock($f, LOCK_EX|LOCK_NB) or die $!;
-    open my $r, ">", $ARGV[1] or die $!; close $r; sleep 60' \
-    "$1" "$life_prefix.lock-ready" &
+    open my $r, ">", $ARGV[1] or die $!; close $r;
+    sleep 1 while getppid == $ARGV[2] && kill 0, $ARGV[2]' \
+    "$1" "$life_prefix.lock-ready" "$$" &
   life_pid=$!
   if ! await_fixture_ready "$life_prefix.lock-ready"; then report 1 'lifecycle: lock fixture ready'; return 1; fi
 }
@@ -571,14 +572,13 @@ leg_122() {
     POSIX::dup2(fileno($f), 9) >= 0 or die $!; close $f;
     my $pid = fork(); die $! unless defined $pid;
     if (!$pid) {
-      alarm 60;
       open my $r, ">", $ARGV[1] or die $!; print $r "$$\n"; close $r;
-      while (!-e $ARGV[2]) { select undef, undef, undef, .05 };
+      while (!-e $ARGV[2] && kill 0, $ARGV[3]) { select undef, undef, undef, .05 };
       exit;
     }
     POSIX::close(9);
     waitpid($pid, 0);
-  ' "$lock" "$TMP/122-child" "$TMP/122-child-release" &
+  ' "$lock" "$TMP/122-child" "$TMP/122-child-release" "$$" &
   child=$!
   if ! await_fixture_ready "$TMP/122-child"; then
     kill -KILL "$child" 2>/dev/null; wait "$child" 2>/dev/null
@@ -793,8 +793,8 @@ EOF
           open my $f, ">>", $ARGV[0] or die $!;
           flock($f, LOCK_EX|LOCK_NB) or die $!;
           open my $r, ">", $ARGV[1] or die $!; close $r;
-          sleep 90;
-        ' "$(life paths lock)" "$life_prefix.unrelated-ready" &
+          sleep 1 while getppid == $ARGV[2] && kill 0, $ARGV[2];
+        ' "$(life paths lock)" "$life_prefix.unrelated-ready" "$$" &
         life_pid=$! holder=$!
         if ! await_fixture_ready "$life_prefix.unrelated-ready"; then
           report 1 'query recovery: unrelated fixture ready'
