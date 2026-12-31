@@ -515,8 +515,9 @@
 #     stanza that names it, and to each `test` or `tests` one that does in its
 #     `action` or `deps`: the reader is then found through the rule that makes
 #     P. In any other stanza or field (compile flags, an inline-test library),
-#     beside an `(:include)` or a `dynamic-run`, and without the probe, it is
-#     not followed, which stderr says whatever changed.
+#     beside an `(:include)` or a `dynamic-run`, for a P that is no plain
+#     relative path in the tree, and without the probe, it is not followed,
+#     which stderr says whatever changed.
 #   - A changed `dune` file compared across revisions (git forms only; both
 #     sides have it; the worktree's copy is the right-hand side's -- or `HEAD`'s
 #     when `HEAD` is a conflict-free two-parent merge whose `HEAD^2` is the
@@ -4038,15 +4039,13 @@ sub literal_names {   # DIR FIELDS: the sorted paths those fields name
   dep_tokens($dir, $fl, \%n);
   return sort keys %n;
 }
-# Each P of a `%{read:P}`, `%{read-lines:P}` or `%{read-strings:P}` in FORM, as the inside of a
-# quoted string. Dune takes the text of P into the rule and records no dependency on P, so
+# Each P of a `%{read:P}`, `%{read-lines:P}` or `%{read-strings:P}` in FORM. Dune takes the text of P into the rule and records no dependency on P, so
 # `dune rules` never shows it (gh-ocannl-3239). P holds no variable and is relative to the
 # stanza's directory, under a `chdir` too.
 sub read_paths {
   my ($x) = @_;
   return map { read_paths($_) } @$x if ref $x;
-  my @p = $x =~ /(?<!\\)(?:\\\\)*%\{read(?:-lines|-strings)?:([^}]+)\}/g;
-  return $x =~ /^"/ ? @p : map { s/\\/\\\\/gr } @p;
+  return $x =~ /(?<!\\)(?:\\\\)*%\{read(?:-lines|-strings)?:([^}]+)\}/g;
 }
 # The fields whose reads the probe can tie to the stanza's rule or alias. A test's others
 # (flags, preprocessing) belong to its compilation, which other aliases can need too.
@@ -4106,15 +4105,20 @@ sub convert {   # DIR FILE FORMS TOP [OCC] -> the rewritten forms
     {
       my $in = $canon =~ $unprinted ? undef : $read_fields{$h};
       my (@tied, @loose);
-      for my $x (@fl) { push @{$in && is_field($x) && $x->[0] =~ $in ? \@tied : \@loose}, read_paths($x) }
+      for my $x (@fl) {
+        my $ours = $in && is_field($x) && $x->[0] =~ $in;
+        push @{$ours && defined path_in($dir, $_) ? \@tied : \@loose}, $_ for read_paths($x);
+      }
       note("unread", $dir, "a ($h) of $file reads " . join(", ", @loose)) if @loose;
       if (@tied) {
+        note("read-file", $dir, path_in($dir, $_)) for @tied;
         # The short form, `(rule ACTION)`, has no fields.
         @fl = (["action", $fl[0]]) if $h eq "rule" && @fl == 1 && !named($fl[0], "action");
         # In the action where there is one: a path added to `(deps)` would change its `%{deps}`.
+        # Silent, since a test's output is a file other rules can read.
         if (grep { named($_, "action") } @fl) {
-          my @echo = map { ["echo", "\"%{dep:$_}\""] } @tied;
-          @fl = map { named($_, "action") ? ["action", ["progn", @echo, @$_[1 .. $#$_]]] : $_ } @fl;
+          my $dep = ["ignore-stdout", ["echo", map { "\"%{dep:$_}\"" } @tied]];
+          @fl = map { named($_, "action") ? ["action", ["progn", $dep, @$_[1 .. $#$_]]] : $_ } @fl;
         } else {
           my ($deps) = grep { named($_, "deps") } @fl;
           @fl = ((grep { !named($_, "deps") } @fl), [@{$deps // ["deps"]}, map { "\"$_\"" } @tied]);
@@ -4603,6 +4607,7 @@ for my $d (sort keys %$targets) {
 # directory, the twins of each alias, the aliases with a stanza that makes them
 # depend on files (`source`), and what stays blind.
 my (%twins, %sources, %undescribed, %blind, %blindtree, %tested, %names_of, %alias_witness);
+my %read_file;   # the files some stanza reads with `%{read:}`
 for (split /\n/, slurp("$tmp/manifest")) {
   my ($k, $d, @r) = split /\t/;
   if ($k eq "twin") { my $t = shift @r; push @{$twins{$d}{$_}}, in_dir($d, $t) for @r }
@@ -4610,6 +4615,7 @@ for (split /\n/, slurp("$tmp/manifest")) {
   elsif ($k eq "undescribed") { $undescribed{$d}{$r[0]} //= $r[1] }
   elsif ($k eq "blind") { $blind{$d} //= $r[0] }
   elsif ($k eq "blindtree") { $blindtree{$d} //= $r[0] }
+  elsif ($k eq "read-file") { $read_file{$r[0]} = 1 }
   elsif ($k eq "unread") { print STDERR "affected: not followed: $r[0] with a %{read:} this reader does not follow, so an alias that needs it may be missing for a change to what makes that file\n" }
   elsif ($k eq "test") { $tested{$d}{"runtest-$r[0]"} = 1 }
   elsif ($k eq "names") { my $t = shift @r; $names_of{in_dir($d, $t)}{$_} = 1 for @r }
@@ -5074,7 +5080,8 @@ my %queried;
 # not say whose each rule is.
 sub source_query {   # ALIAS [FORCE]: FORCE asks dune whatever the manifest says
   my ($a, $force) = @_;
-  return unless $probe_ok && $a->{described} && ($force || $sources{$a->{dir}}{$a->{alias}});
+  # A blind alias too: what dune does print of it is still what it reads.
+  return unless $probe_ok && ($force || $sources{$a->{dir}}{$a->{alias}});
   local $rules_soft = 1;
   my @got = dune_rules($a->{name});
   if (grep { !defined } @got) {
@@ -5153,7 +5160,8 @@ while (@queue) {
           # Keep the path too: stub archives identify their objects through %reads.
           $r{$_} = 1 for product_owners($rel);
           $p{$rel} = 1;
-          $v{$rel} = 1 if !-e $rel && !$product{$rel} && $rel !~ m{(?:^|/)\.[^/]+\.e?objs/};
+          # A source file is made by no rule, unless a rule promotes it: ask, for a `%{read:}`.
+          $v{$rel} = 1 if (!-e $rel || $read_file{$rel}) && !$product{$rel} && $rel !~ m{(?:^|/)\.[^/]+\.e?objs/};
         } elsif ($where eq "In_source_tree") { $p{$path} = 1 }
         elsif ($where ne "External") { fail("a File dependency \"$where\" is outside this helper's boundary") }
       } elsif ($k eq "glob") {

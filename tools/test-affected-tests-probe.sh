@@ -483,11 +483,18 @@ if harness_leg 'probe read files'; then
   # Dune takes the text of a `%{read:FILE}` into the rule and prints no dependency for it
   # (gh-ocannl-3239). The generated file is made in one directory and read in another, so nothing
   # but the read ties its readers to the edited module. One reader per stanza kind and form.
-  mkdir -p "$repo/p13/gen" "$repo/p13/use" || exit 2
+  mkdir -p "$repo/p13/gen" "$repo/p13/use" "$repo/p13/cram" || exit 2
   cat >"$repo/p13/gen/dune" <<'DUNE'
 (library (name lib13) (wrapped false) (modules one13))
 (executable (name say13) (modules say13) (libraries lib13))
 (rule (target said13.txt) (action (with-stdout-to %{target} (run %{exe:say13.exe}))))
+(rule (mode promote) (action (with-stdout-to kept13.txt (run %{exe:say13.exe}))))
+DUNE
+  # A directory whose aliases are blind.
+  cat >"$repo/p13/cram/dune" <<'DUNE'
+(cram)
+(alias (name runtest-blind13) (deps %{read-lines:../gen/said13.txt}))
+(rule (alias runtest-made13) (target other13.txt) (action (with-stdout-to %{target} (echo %{read:../gen/said13.txt}))))
 DUNE
   cat >"$repo/p13/use/dune" <<'DUNE'
 (rule (alias runtest-depends13) (deps ../gen/said13.txt) (action (progn)))
@@ -499,18 +506,34 @@ DUNE
 (rule (target copied13.actual) (deps own13.txt) (action (progn (echo %{read:../gen/said13.txt}) (copy %{deps} %{target}))))
 (rule (alias runtest-copied13) (action (diff copied13.expected copied13.actual)))
 (alias (name runtest-names13) (deps %{read-lines:../gen/said13.txt}))
+(rule (alias runtest-promoted13) (action (echo %{read:../gen/kept13.txt})))
+(rule (target pick13.txt) (deps t13.exe.output) (action (with-stdout-to %{target} (system "if test -s t13.exe.output; then printf own13.txt; else printf quiet13.txt; fi"))))
+(rule (alias runtest-picks13) (deps %{read-lines:pick13.txt}) (action (progn)))
 (rule (alias runtest-escaped13) (action (echo "\%{read:../gen/said13.txt}")))
 DUNE
   printf 'let say = "own13.txt"\n' >"$repo/p13/gen/one13.ml"
   printf 'let () = print_string One13.say\n' >"$repo/p13/gen/say13.ml"
   printf 'let () = ()\n' >"$repo/p13/use/t13.ml"
-  printf 'own13.txt' | tee "$repo/p13/use/own13.txt" "$repo/p13/use/copied13.expected" >"$repo/p13/use/short13.expected"
+  : >"$repo/p13/use/quiet13.txt"
+  printf 'own13.txt' | tee "$repo/p13/gen/kept13.txt" "$repo/p13/cram/own13.txt" "$repo/p13/use/own13.txt" "$repo/p13/use/copied13.expected" >"$repo/p13/use/short13.expected"
   : >"$repo/p13/use/t13.expected"
   git_q add -A p13 && git_q commit -qm read-files || exit 2
+  blind13=(@p13/cram/runtest-blind13 @p13/cram/runtest-made13)
+  read13=(@p13/use/runtest-copied13 @p13/use/runtest-depends13 @p13/use/runtest-reads13 @p13/use/runtest-quoted13
+    @p13/use/runtest-short13 @p13/use/runtest-t13 @p13/use/runtest-names13 @p13/use/runtest-picks13)
   reach_control 'tying a read file to its stanza is what lists its readers' \
     'if (@tied) {' 'if (0) {' --files p13/gen/one13.ml \
-    -- @p13/use/runtest-copied13 @p13/use/runtest-depends13 @p13/use/runtest-reads13 @p13/use/runtest-quoted13 @p13/use/runtest-short13 \
-    @p13/use/runtest-t13 @p13/use/runtest-names13 -- @p13/use/runtest-depends13
+    -- "${read13[@]}" @p13/use/runtest-promoted13 "${blind13[@]}" -- @p13/use/runtest-depends13
+  reach_control 'asking for the rule of a read file that is a source too is what follows a promoted one' \
+    '(!-e $rel || $read_file{$rel})' '!-e $rel' --files p13/gen/one13.ml \
+    -- "${read13[@]}" @p13/use/runtest-promoted13 "${blind13[@]}" -- "${read13[@]}" "${blind13[@]}"
+  reach_control 'asking dune about a blind alias is what follows its reads' \
+    'return unless $probe_ok && ($force' 'return unless $probe_ok && $a->{described} && ($force' --files p13/gen/one13.ml \
+    -- "${read13[@]}" @p13/use/runtest-promoted13 "${blind13[@]}" -- "${read13[@]}" @p13/use/runtest-promoted13
+  # The output of a test that reads a file is what it was: pick13.txt names what an empty one picks.
+  # shellcheck disable=SC2086
+  reach_control 'a silent dependency is what keeps the output of a test' '"ignore-stdout"' '"progn"' \
+    --files p13/use/quiet13.txt -- @p13/use/runtest-picks13 "${blind13[@]}" $probe_blind -- "${blind13[@]}" $probe_blind
 
   # Where the read is not followed, stderr says so, whatever changed, and only there.
   cat >>"$repo/p13/use/dune" <<'DUNE'
