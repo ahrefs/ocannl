@@ -436,7 +436,11 @@ reused. The runner exits before tuning, compiling the benchmark step, or timing 
   timing side is calib plus timed plus that), still complete; any other exception is `failed`, and the
   summary then says INCOMPLETE with their count. `bench_output.trace_raised` reads those lines, and
   `trace_summary` the two tallies (`raised`, `unranked`, with `unranked_s`); a capture from before gh-ocannl-2330 names
-  no kind and counts its unranked windows in INCOMPLETE. A `timing-trace: search done` line marks where the measured
+  no kind and counts its unranked windows in INCOMPLETE. A call that raised in its timed window had finished
+  its calibration, so its `raised` line is followed by that calibration's probes and decision, as
+  `timing-trace: calibration probe of raised <n>` and `timing-trace: decision of raised <n>` lines
+  (gh-ocannl-2600), the decision ending `window raised` where a returned call's names its admission;
+  a `raised` line without them raised before its calibration settled. A `timing-trace: search done` line marks where the measured
   compile (`compile_s`) ended, so a cell cut off later is not read as a search still running. The
   decision line (gh-ocannl-1199) carries the search phase (`playoff` for the composite playoff),
   the calibration exit that chose the depth (`measured_batch`, `affine_projection`,

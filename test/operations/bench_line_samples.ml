@@ -163,9 +163,11 @@ let cut_one_window () =
       ms *. Float.of_int depth)
 
 (* Installed after the trace, like [cut_one_window]. The budget reads a virtual clock
-   ([Autotune.budget_elapsed]): zero, until the first batch of a non-floor candidate's timing, and
-   then far past the budget, so the check before its next batch stops the window; zero again once
-   the window has stopped, which leaves the budget spent. *)
+   ([Autotune.budget_elapsed]): zero, until the first batch of a non-floor candidate's timed window,
+   and then far past the budget, so the check before its next batch stops the window; zero again
+   once the window has stopped, which leaves the budget spent. Every launch reads 1 ms, so the
+   calibration settles deeper than one launch and the first deeper batch is the window's: cc makes
+   no batch probe. *)
 let stop_one_window () =
   let current = ref "" and armed = ref false and stopped = ref false in
   let prev_attempt = Autotune.Seam.get Autotune.on_candidate_attempt in
@@ -181,8 +183,9 @@ let stop_one_window () =
       | _ -> ());
   let prev_wall = Autotune.Seam.get Autotune.on_batch_wall in
   Autotune.Seam.set Autotune.on_batch_wall (fun ~depth ~ordinal wall ->
-      if not (!stopped || is_floor !current) then armed := true;
-      prev_wall ~depth ~ordinal wall);
+      ignore (prev_wall ~depth ~ordinal wall : float);
+      if depth > 1 && not (!stopped || is_floor !current) then armed := true;
+      Float.of_int depth);
   Autotune.Seam.set Autotune.budget_elapsed (fun _real -> if !armed then 1e9 else 0.)
 
 let trace ?(cut = false) ?(stop = false) ~inject () =
@@ -195,9 +198,11 @@ let trace ?(cut = false) ?(stop = false) ~inject () =
   let%op c = a +* "ik; kj => ij" b in
   let ctx = Context.auto () in
   let t0 = Unix.gettimeofday () in
+  (* Where the scripted raise falls, in the calibration or in the window, is the queued policy's. *)
+  let timing = Option.some_if (cut || stop) Autotune.Queued in
   let _ctx, _routine =
-    Autotune.tune ~search:true ~rounds:0 ~cache_dir:"" ~name:"bls_matmul" ctx (Train.forward c)
-      Ir.Indexing.Empty
+    Autotune.tune ?timing ~search:true ~rounds:0 ~cache_dir:"" ~name:"bls_matmul" ctx
+      (Train.forward c) Ir.Indexing.Empty
   in
   H.trace_search_done ~compile_s:(Unix.gettimeofday () -. t0);
   if (not inject) && (not cut) && not stop then (

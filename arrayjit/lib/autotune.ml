@@ -116,13 +116,14 @@ module Make (D : Driver) = struct
        validation and return no {!timing_call} record. *)
     let preflighted = ref false in
     let timing_phase = ref None in
+    let calibration = ref None in
     let observe_raise body =
       match body () with
       | result -> result
       | exception exn when !preflighted ->
           let backtrace = Stdlib.Printexc.get_raw_backtrace () in
           report_timing_call_raised ~label:(call_label ()) ~search_phase:phase
-            ~timing_phase:!timing_phase ~finals exn;
+            ~timing_phase:!timing_phase ~calibration:!calibration ~finals exn;
           Stdlib.Printexc.raise_with_backtrace exn backtrace
     in
     Exn.protect
@@ -175,7 +176,11 @@ module Make (D : Driver) = struct
         in
         let result, call =
           calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio ~prior_depth
-            ~started ~on_retry ~timing ~repeats
+            ~started
+            ~on_calibrated:(fun c ->
+              calibration :=
+                Some { c with completed_decision = { c.completed_decision with phase } })
+            ~on_retry ~timing ~repeats
             ~retry_contended:(retry_contended_window_for_backend (D.backend_facts cctx))
             ~dispersion:(dispersion_policy_for_backend (D.backend_facts cctx))
             ~queue_depth_cap:(queue_depth_cap_for_backend (D.backend_facts cctx))

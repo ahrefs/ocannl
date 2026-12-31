@@ -928,7 +928,7 @@ let with_timing_call_raised_observer f body =
 
 (* Reports [exn] as it leaves a tagged call, unwrapping the phase tag [Outcome.tag] put on it; the
    caller re-raises it, with its backtrace, to the boundary that classifies it. *)
-let report_timing_call_raised ~label ~search_phase ~timing_phase ~finals exn =
+let report_timing_call_raised ~label ~search_phase ~timing_phase ~calibration ~finals exn =
   let raised_phase, raised_exn =
     match exn with
     | Outcome.Raised_at (phase, inner, _) -> (Some phase, inner)
@@ -942,6 +942,7 @@ let report_timing_call_raised ~label ~search_phase ~timing_phase ~finals exn =
       raised_phase;
       raised_exn;
       raised_timing_phase = timing_phase;
+      raised_calibration = calibration;
       raised_finals = finals;
     }
 
@@ -1585,41 +1586,45 @@ let time_calibrated_window ~batch ~depth ~singles ~repeats ~hopeless ~bounded ~t
     tw_load_before = load_before;
   }
 
-(* Stage 4: assemble the decision metadata and timing-call trace record, deriving calibration
-   launches from singles plus completed probes. Caller-owned metadata ([phase], [tagged], and
-   [timing_phase]) is filled by the caller before publication. *)
-let assemble_timing_call ~timing ~state ~cal ~timed ~result ~host_load ~setup_ms ~timed_ms =
-  let decision =
-    {
-      phase = None;
-      timing;
-      depth = cal.cal_depth;
-      cap = state.cs_queue_depth_cap;
-      target_ms = queued_batch_ms;
-      estimated_wall_ms = cal.cal_estimated_wall_ms;
-      settle = cal.cal_settle;
-      fit = state.cs_last_fit;
-      cap_directed_probes = state.cs_cap_directed_probes;
-      bounded_from = cal.cal_bounded_from;
-      fallback_from = cal.cal_fallback_from;
-      rescue = cal.cal_rescue;
-      probes = state.cs_probes_started;
-      probe_wall_ms = state.cs_probe_wall_ms;
-      budget_spent = probe_budget_spent state;
-      admission = timing_admission result;
-      retried = timed.tw_retried;
-      host_load;
-    }
-  in
+(* The end of Stage 1 as observers read it: the decision metadata and the probes. [phase] is the
+   caller's to fill. *)
+let completed_calibration ~timing ~state ~cal =
+  {
+    completed_decision =
+      {
+        phase = None;
+        timing;
+        depth = cal.cal_depth;
+        cap = state.cs_queue_depth_cap;
+        target_ms = queued_batch_ms;
+        estimated_wall_ms = cal.cal_estimated_wall_ms;
+        settle = cal.cal_settle;
+        fit = state.cs_last_fit;
+        cap_directed_probes = state.cs_cap_directed_probes;
+        bounded_from = cal.cal_bounded_from;
+        fallback_from = cal.cal_fallback_from;
+        rescue = cal.cal_rescue;
+        probes = state.cs_probes_started;
+        probe_wall_ms = state.cs_probe_wall_ms;
+        budget_spent = probe_budget_spent state;
+      };
+    completed_probes = List.rev state.cs_probes_ended;
+  }
+
+(* Stage 4: assemble the timing-call trace record, deriving calibration launches from singles plus
+   completed probes. Caller-owned metadata ([phase], [tagged], and [timing_phase]) is filled by the
+   caller before publication. *)
+let assemble_timing_call ~cal ~completed ~timed ~result ~host_load ~setup_ms ~timed_ms =
   let calibration_singles = List.length cal.cal_singles in
-  let calibration_probes = List.rev state.cs_probes_ended in
+  let calibration_probes = completed.completed_probes in
   let calibration_launches =
     List.fold calibration_probes ~init:calibration_singles ~f:(fun total (pr : calibration_probe) ->
         total + (pr.runs * pr.depth))
   in
   {
     call_label = None;
-    decision;
+    decision = completed.completed_decision;
+    window_verdict = { admission = timing_admission result; retried = timed.tw_retried; host_load };
     tagged = false;
     calibration_singles;
     calibration_launches;
@@ -1643,9 +1648,11 @@ let publish_timing_call ~on_call call =
    on an injected clock, with no device and no machine-dependent routine (gh-ocannl-1074). Returns
    the physical reading and its unnotified {!timing_call} record ([setup_ms] counted continuously
    from [started] to the depth decision) so each caller fills its own metadata and publishes through
-   {!publish_timing_call}. *)
+   {!publish_timing_call}. [on_calibrated] receives the calibration as it settles, so a caller still
+   has it when the timed window raises; it is that caller's own bookkeeping, not an observer. *)
 let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:ratio ~prior_depth
-    ~started ~on_retry ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch =
+    ~started ~on_calibrated ~on_retry ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap
+    ~batch =
   (* The host-load reading the window's attribution starts from (gh-ocannl-1558): taken before
      calibration for a depth-1 window that resumes the singles; retaken inside
      [time_calibrated_window] for any fresh window. *)
@@ -1657,6 +1664,8 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       ~bounded:(bounded_predicate ~window_bound_ms ~at_least_ms:queued_batch_ms ())
   in
   log_capped_depth_shortfall ~queue_depth_cap cal;
+  let completed = completed_calibration ~timing ~state ~cal in
+  on_calibrated completed;
   let setup_ms = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e6
   and decided = Mtime_clock.counter () in
   let timed =
@@ -1671,9 +1680,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       ~window_samples:timed.tw_window.samples timed.tw_result
   in
   let timed_ms = Mtime.Span.to_float_ns (Mtime_clock.count decided) /. 1e6 in
-  let call =
-    assemble_timing_call ~timing ~state ~cal ~timed ~result ~host_load ~setup_ms ~timed_ms
-  in
+  let call = assemble_timing_call ~cal ~completed ~timed ~result ~host_load ~setup_ms ~timed_ms in
   (result, call)
 
 (* Exposed for tests with an injected clock: the per-call observers [time_routine] gives a search,
@@ -1682,8 +1689,8 @@ let calibrate_and_time_with_retry_observer ~hopeless_against ~prior_depth ~on_re
     ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch =
   let result, call =
     calibrate_and_time_from ~window_bound_ms:None ~hopeless_against ~hopeless_ratio ~prior_depth
-      ~started:(Mtime_clock.counter ()) ~on_retry ~retry_contended ~dispersion ~timing ~repeats
-      ~queue_depth_cap ~batch
+      ~started:(Mtime_clock.counter ()) ~on_calibrated:ignore ~on_retry ~retry_contended ~dispersion
+      ~timing ~repeats ~queue_depth_cap ~batch
   in
   publish_timing_call ~on_call { call with decision = { call.decision with phase } };
   result

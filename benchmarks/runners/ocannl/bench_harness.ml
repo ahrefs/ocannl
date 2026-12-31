@@ -385,15 +385,18 @@ let percentile sorted p =
     ({!Autotune.install_timing_call_raised_observer}, gh-ocannl-2246): its kind, the candidate's
     label ([baseline] for the baseline), the phase tag it left under ([-] for none) and its
     exception as [Printexc] prints it, both quoted as OCaml strings; its ordinal is the running
-    count of such lines. The observer fires for exactly the calls the count counts -- a validation
-    started, no record returned -- so the summary's counts add up to the number of [raised] lines.
-    The kind is read off the exception the observer is handed (gh-ocannl-2330): a budget-stopped or
-    hopeless window ({!Autotune.Timing_stopped}, {!Autotune.Timing_hopeless}) is [unranked], the
-    search working as designed, and the summary tallies those apart; any other exception (a
-    classified launch or synchronization failure the search survives) is [failed], and a summary
-    with any says INCOMPLETE with their count, since that call's cost is in no total. An unranked
-    window's batches are in no total either, so its tally states their wall, from each validation's
-    start to its raise, for a reading of the session's split to add to the timing side.
+    count of such lines. A call that raised in its timed window had finished its calibration, so its
+    probes and its [decision] follow, marked [of raised <n>] ({!raised_calibration_lines},
+    gh-ocannl-2600); one that raised before its calibration finished prints the [raised] line alone.
+    The observer fires for exactly the calls the count counts -- a validation started, no record
+    returned -- so the summary's counts add up to the number of [raised] lines. The kind is read off
+    the exception the observer is handed (gh-ocannl-2330): a budget-stopped or hopeless window
+    ({!Autotune.Timing_stopped}, {!Autotune.Timing_hopeless}) is [unranked], the search working as
+    designed, and the summary tallies those apart; any other exception (a classified launch or
+    synchronization failure the search survives) is [failed], and a summary with any says INCOMPLETE
+    with their count, since that call's cost is in no total. An unranked window's batches are in no
+    total either, so its tally states their wall, from each validation's start to its raise, for a
+    reading of the session's split to add to the timing side.
 
     The [decision] line carries the policy's own metadata (gh-ocannl-1199): the search phase, the
     exit that chose the depth, the fitted fixed and marginal costs and the fit's verdict, what the
@@ -444,11 +447,9 @@ let trace_search_done ~compile_s =
   if !timing_trace_on then
     Stdlib.Printf.eprintf "timing-trace: search done: compile_s %.3f\n%!" compile_s
 
-(** The [decision] line of a traced timing call (gh-ocannl-1199): the decision behind the call line
-    printed just before it, from the policy's own metadata ({!Autotune.timing_call}'s [decision]) --
-    the search phase, what chose the depth, the fit it rested on, what bounded it, the probe budget
-    used and the admission verdict. Pure, so a test pins it against the decision taken. *)
-let decision_line ~call (d : Autotune.batch_decision) =
+(* What a calibration decided, from the policy's own metadata: the search phase, what chose the
+   depth, the fit it rested on, what bounded it and the probe budget used. *)
+let decision_text (d : Autotune.batch_decision) =
   let ms = Printf.sprintf "%.6f" in
   let opt o ~f = Option.value_map o ~default:"-" ~f in
   let fit =
@@ -469,10 +470,10 @@ let decision_line ~call (d : Autotune.batch_decision) =
           f.probe_depth (ms f.fixed_ms) (ms f.marginal_ms))
   in
   Printf.sprintf
-    "timing-trace: decision %d: phase %s, %s, depth %d by %s (cap %d, target %.1f ms, estimated \
-     wall %s ms), fit %s, %d cap-directed probes, bounded from %s, fallback from %s, rescue %s, \
-     probes %d of %d (%.3f of %.0f ms%s), %s%s%s"
-    call (opt d.phase ~f:Fn.id) (Autotune.timing_string d.timing) d.depth
+    "phase %s, %s, depth %d by %s (cap %d, target %.1f ms, estimated wall %s ms), fit %s, %d \
+     cap-directed probes, bounded from %s, fallback from %s, rescue %s, probes %d of %d (%.3f of \
+     %.0f ms%s)"
+    (opt d.phase ~f:Fn.id) (Autotune.timing_string d.timing) d.depth
     (Autotune.batch_settle_name d.settle)
     d.cap d.target_ms (opt d.estimated_wall_ms ~f:ms) fit d.cap_directed_probes
     (opt d.bounded_from ~f:Int.to_string)
@@ -481,15 +482,45 @@ let decision_line ~call (d : Autotune.batch_decision) =
     d.probes Autotune.queue_calibration_max_probes d.probe_wall_ms
     Autotune.queue_calibration_wall_ms
     (if d.budget_spent then ", spent" else "")
-    (Autotune.batch_admission_name d.admission)
-    (if d.retried then " after a retry" else "")
+
+(** The [decision] line of a traced timing call (gh-ocannl-1199): the decision behind the call line
+    printed just before it ({!Autotune.timing_call}'s [decision]) and the admission verdict on its
+    window. Pure, so a test pins it against the decision taken. *)
+let decision_line ~call d (v : Autotune.window_verdict) =
+  Printf.sprintf "timing-trace: decision %d: %s, %s%s%s" call (decision_text d)
+    (Autotune.batch_admission_name v.admission)
+    (if v.retried then " after a retry" else "")
     (* gh-ocannl-1558: the co-tenant verdict a CPU backend's window was attributed by; absent under
        the dispersion-only policy, so a GPU line reads as before. *)
-    (match d.host_load with
+    (match v.host_load with
     | None -> ""
     | Some (Quiet cores) -> Printf.sprintf ", host load quiet (%.2f foreign cores)" cores
     | Some (Cotenant cores) -> Printf.sprintf ", host load co-tenant (%.2f foreign cores)" cores
     | Some Unavailable -> ", host load unavailable")
+
+let probe_text (probe : Autotune.calibration_probe) =
+  let role =
+    match probe.role with
+    | Provisional_probe -> "provisional"
+    | Validation_probe -> "validation"
+    | Confirmation_probe -> "confirmation"
+    | Stall_retry_probe -> "stall_retry"
+    | Crossing_probe -> "crossing"
+    | Rescue_probe -> "rescue"
+  in
+  Printf.sprintf "role %s, depth %d, %d batches, min %.6f ms, wall %.6f ms" role probe.depth
+    probe.runs probe.min_ms probe.wall_ms
+
+(** The lines after the [raised] line of ordinal [raised]: the calibration that call had finished
+    (gh-ocannl-2600), its probes and then its decision, which has no admission verdict since the
+    window raised. Each names the ordinal, so none reads as a returned call's. *)
+let raised_calibration_lines ~raised (c : Autotune.completed_calibration) =
+  List.map c.completed_probes ~f:(fun probe ->
+      Printf.sprintf "timing-trace: calibration probe of raised %d: %s" raised (probe_text probe))
+  @ [
+      Printf.sprintf "timing-trace: decision of raised %d: %s, window raised" raised
+        (decision_text c.completed_decision);
+    ]
 
 let install_timing_trace () =
   if env_flag "BENCH_TIMING_TRACE" then begin
@@ -567,22 +598,12 @@ let install_timing_trace () =
           kind r.raised_label
           (Option.value_map r.raised_phase ~default:"-" ~f:(fun p ->
                Sexp.to_string (Ir.Schedule_outcome.sexp_of_phase p)))
-          (Stdlib.Printexc.to_string r.raised_exn));
+          (Stdlib.Printexc.to_string r.raised_exn);
+        Option.iter r.raised_calibration ~f:(fun c ->
+            List.iter (raised_calibration_lines ~raised:!raised_lines c) ~f:(pr "%s\n")));
     Autotune.install_timing_call_observer (fun (c : Autotune.timing_call) ->
-        List.iter c.calibration_probes ~f:(fun (probe : Autotune.calibration_probe) ->
-            let role =
-              match probe.role with
-              | Provisional_probe -> "provisional"
-              | Validation_probe -> "validation"
-              | Confirmation_probe -> "confirmation"
-              | Stall_retry_probe -> "stall_retry"
-              | Crossing_probe -> "crossing"
-              | Rescue_probe -> "rescue"
-            in
-            pr
-              "timing-trace: calibration probe: role %s, depth %d, %d batches, min %.6f ms, wall \
-               %.6f ms\n"
-              role probe.depth probe.runs probe.min_ms probe.wall_ms);
+        List.iter c.calibration_probes ~f:(fun probe ->
+            pr "timing-trace: calibration probe: %s\n" (probe_text probe));
         let depth = c.decision.depth in
         let dispatched (w : Autotune.timed_window) = depth * (w.samples - w.reused) in
         (* The warmup, the calibration, and every batch the timed loop dispatched itself -- a
@@ -613,7 +634,7 @@ let install_timing_trace () =
           (if c.tagged then "" else " (untagged call)")
           c.timed_ms c.window.median_wall_ms c.window.spread !calls !launches !calib_s !untagged
           !timed_s (failed ()) !unranked !reusing_calls !reused_batches;
-        pr "%s\n" (decision_line ~call:!calls c.decision));
+        pr "%s\n" (decision_line ~call:!calls c.decision c.window_verdict));
     Stdlib.at_exit (fun () ->
         let hist =
           Hashtbl.to_alist depths
