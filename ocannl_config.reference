@@ -1299,7 +1299,8 @@
 # blocktiles and, with model_default_tensorize, tensorized matmuls. The model ranks coalesced
 # layouts where its score can tell them from their uncoalesced twins: a memory-transaction rate
 # beside a geometry term, the occupancy capacity or the staged-copy rate (gh-ocannl-1278,
-# gh-ocannl-1600, gh-ocannl-1821).
+# gh-ocannl-1600, gh-ocannl-1821). The coalesced q/k/v layouts that fuse an elementwise tail
+# compete on CUDA and HIP only (gh-ocannl-3209).
 #model_default_schedule=false
 
 # gh-ocannl-1663, gh-ocannl-2543: allow tensorized matmuls in model_default's ranking with a

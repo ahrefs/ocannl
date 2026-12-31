@@ -26,7 +26,8 @@
    - The projection's elementwise tail (gh-ocannl-1306): it fuses into the coalesced store-back, by
    hand at both plain-write sites and through every fused seed the branch then offers, which are the
    only ones there: the tail as a nest of its own cannot share the merged chain's geometry. What the
-   relocation cannot express stays refused, and the untuned paths take none of the new seeds.
+   relocation cannot express stays refused. Of the untuned paths, only the model's walk over a
+   seeded incumbent (CUDA and HIP) takes the new seeds (gh-ocannl-3209).
 
    - A fission segment's site, the form the real step searches: its [Zero_out] lands in a segment of
    its own, and the unzeroed site coalesces by its own [Coalesce] alone.
@@ -1421,7 +1422,8 @@ let tail_leg ~tag ~bb ~ss ~hh ~ee ~kk =
 
 let () =
   let _, opt = tail_leg ~tag:"cot" ~bb:2 ~ss:64 ~hh:4 ~ee:32 ~kk:16 in
-  (* The untuned paths take none of the new leaves, whichever incumbent they start from. *)
+  (* The model admits the new leaves over a seeded incumbent alone, which only CUDA and HIP start
+     from (gh-ocannl-3209); the seeded default itself never proposes them. *)
   let limits = Ir.Backend_intf.no_hardware_limits in
   let is_new q = is_columns q && q.Autotune.sk_epilogue in
   p_none ~min:1 "tail: the untuned candidates hold no fused columns seed"
@@ -1431,28 +1433,47 @@ let () =
         Stdio.eprintf "tail: untuned candidates refused: %s\n" why;
         [])
     ~f:is_new;
+  let walk ~rank_coalesced ~seeding =
+    let judged = ref [] in
+    let admit q =
+      let admitted = Autotune.model_admits ~coalesced:rank_coalesced ~seeding q in
+      judged := (q, admitted) :: !judged;
+      admitted
+    in
+    ignore
+      (Autotune.model_family_search ~admit ~coalesced:true
+         ~capabilities:Ir.Backend_intf.no_codegen_capabilities ~is_gpu:true ~is_cpu:false ~limits
+         ~static_indices:[] ~peak_flops:None ~peak_memory_bandwidth:None
+         ~score:(fun _ -> None)
+         ~incumbent:Float.infinity opt);
+    List.partition_tf !judged ~f:(fun (q, _) -> is_new q)
+  in
+  (* Each backend's own incumbent, from the function [model_default] reads it with. *)
   List.iter
-    [ ("a seeded incumbent", Some ()); ("no seeding", None) ]
-    ~f:(fun (what, seeding) ->
-      let judged = ref [] in
-      let admit q =
-        let admitted = Autotune.model_admits ~coalesced:true ~seeding q in
-        judged := (q, admitted) :: !judged;
-        admitted
-      in
-      ignore
-        (Autotune.model_family_search ~admit ~coalesced:true
-           ~capabilities:Ir.Backend_intf.no_codegen_capabilities ~is_gpu:true ~is_cpu:false ~limits
-           ~static_indices:[] ~peak_flops:None ~peak_memory_bandwidth:None
-           ~score:(fun _ -> None)
-           ~incumbent:Float.infinity opt);
-      let fresh, rest = List.partition_tf !judged ~f:(fun (q, _) -> is_new q) in
-      p_none ~min:1
-        (Printf.sprintf "tail: under %s, the model's walk admits no fused columns seed" what)
-        fresh ~f:snd;
+    Ir.Backend_intf.
+      [ ("CUDA", cuda_facts, true); ("HIP", hip_facts, true); ("Metal", metal_facts, false) ]
+    ~f:(fun (backend, facts, seeded) ->
+      let seeding = Autotune.model_seeding ~facts ~limits in
+      p
+        (Printf.sprintf "tail: the model %s from a seeded incumbent on %s"
+           (if seeded then "starts" else "does not start")
+           backend)
+        (Bool.equal seeded (Option.is_some seeding));
+      let fresh, rest = walk ~rank_coalesced:true ~seeding in
+      if seeded then
+        p_all ~min:1
+          (Printf.sprintf "tail: on %s, the model's walk admits every fused columns seed" backend)
+          fresh ~f:snd
+      else
+        p_none ~min:1
+          (Printf.sprintf "tail: on %s, the model's walk admits no fused columns seed" backend)
+          fresh ~f:snd;
       p_exists
-        (Printf.sprintf "tail: under %s, the model's walk admits the family's leaves" what)
-        rest ~f:snd)
+        (Printf.sprintf "tail: on %s, the model's walk admits the family's leaves" backend)
+        rest ~f:snd);
+  let fresh, _ = walk ~rank_coalesced:false ~seeding:(Some ()) in
+  p_none ~min:1 "tail: where the model does not rank coalesced layouts, it admits no fused one"
+    fresh ~f:snd
 
 (* Rows, columns and reduction all pad: the store-back's mask bounds the merged column by 30. *)
 let () = ignore (tail_leg ~tag:"cot_odd" ~bb:2 ~ss:20 ~hh:3 ~ee:10 ~kk:12)

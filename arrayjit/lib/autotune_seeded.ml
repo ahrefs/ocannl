@@ -1346,13 +1346,16 @@ let model_split_prelude ~facts ~static_indices ~untuned (opt : LL.optimized) =
    family tree still judges the backend formats and numerics policy. Convolution reorders the
    reduction and stays outside this admission. A coalesced layout competes only where the score
    prices what distinguishes its geometry (gh-ocannl-1600). The coalesced columns layout's fused
-   twins (gh-ocannl-1306) are the timed search's alone, with or without a seeded incumbent: nothing
-   has measured the score on them, and no untuned pick may change on their account. Likewise the
-   tensorized tiles of several warps (gh-ocannl-3107). *)
+   twins (gh-ocannl-1306) compete there too, but only against a seeded incumbent, on CUDA and HIP,
+   where the score was measured on them (gh-ocannl-3209): on Metal nothing has, and no pick may
+   change on their account. The tensorized tiles of several warps are the timed search's alone
+   (gh-ocannl-3107). *)
 let model_admits ?(coalesced = false) ~seeding p =
   match p with
-  | { sk_coalesce = Some Coalesce_columns; sk_epilogue = true; _ } -> false
   | { sk_warps; _ } when sk_warps > 1 -> false
+  | { sk_coalesce = Some Coalesce_columns; sk_epilogue = true; _ } ->
+      coalesced && Option.is_some seeding
+      && scalar_blocktile { p with sk_coalesce = None; sk_epilogue = false }
   | _ ->
       Option.is_none seeding || scalar_blocktile p
       || coalesced && Option.is_some p.sk_coalesce

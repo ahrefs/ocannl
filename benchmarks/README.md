@@ -1880,13 +1880,16 @@ both `cifar_resnet` and `cifar_resnet_b1` absent from the store (gh-ocannl-1825)
   Each filename uses the cleaned candidate label, a digest of the original label and the
   backend's source extension. Stderr maps the exact calibration label to its file with a
   `rank-site: source` line. Candidates listed only by the cost model have no compiled source.
-- **What an untuned refusal costs at one site** (gh-ocannl-3209). `BENCH_SITE=qkv_tail
+- **What admitting a family of leaves gains at one site** (gh-ocannl-3209). `BENCH_SITE=qkv_tail
   BENCH_TUNE=1 BENCH_FUSED_COLUMNS=1` with `--ocannl_autotune_keep_fraction=1` and
-  `--ocannl_autotune_calibration_file=PATH` re-times, after the search, `model_default`'s pick, the
-  fused `coal-n` leaf it would take were those leaves admitted, and the fused and the uncoalesced
-  leaf the search read as fastest (from the rows it wrote to that file), each linked twice. A `rank-site: duel`
-  line's `verdict` is `faster` or `slower` only when every cross pairing of the copies clears the
-  spread of the identical pairs. `BENCH_SITE=gpt2` searches a GPT-2 graph; with
+  `--ocannl_autotune_calibration_file=PATH` re-times, after the search, `model_default`'s pick
+  (`lifted`), its pick with the fused `coal-n` leaves refused (`kept`), and the fused and
+  the uncoalesced leaf the search read as fastest, each linked twice. PATH must be a new file: the
+  run stops where its rows are not the search's own, complete and without a tie, or where the
+  model's pick changes between links. A `rank-site: duel` line's `verdict` is `faster` or `slower`
+  only when every cross pairing of the copies clears the spread of the identical pairs, and a
+  `rank-site: rounds` line lists each link's readings. Without `BENCH_TUNE=1` there is no search:
+  `lifted` and `kept` are timed alone, and PATH is not needed. `BENCH_SITE=gpt2` searches a GPT-2 graph; with
   `--ocannl_autotune_log_seeding=true` its census shows which segments get which seeds.
 - **Re-timing a shipped routine reports a spread, not one minimum** (gh-ocannl-1524). The site
   runners that time what a compile shipped -- `bench_strided_1x1`'s arms, `bench_rank_site`'s

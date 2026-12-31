@@ -604,6 +604,7 @@ module Make (D : Driver) : sig
 
   val model_default :
     ?name:string ->
+    ?admit:(sketch_params -> bool) ->
     ?report:(model_choice -> unit) ->
     D.ctx ->
     D.program ->
@@ -644,7 +645,9 @@ module Make (D : Driver) : sig
       that pipeline there is nothing left to fall back to, so its failures propagate as they would
       from [Context.compile], without a duplicate attempt. Unlike {!tune}, nothing is executed and
       no cache is involved — results depend only on the computation, backend, and envelope
-      constants.
+      constants. [admit] (default: every leaf) narrows the sketch leaves that may compete, of the
+      whole routine and of its segments, never the plan the model starts from: how a benchmark
+      compiles what the model would pick without a family (gh-ocannl-3209).
 
       Being a drop-in for [Context.compile] includes its [name] (gh-ocannl-669): it names the
       routine and every artifact of this compile — the model pick's, the fallback's, and the
@@ -783,8 +786,9 @@ module Make (D : Driver) : sig
       checked against timings (gh-ocannl-1278); they are appended regardless where {!model_default}
       ranks them ({!model_ranks_coalesced}, gh-ocannl-1600), so its pick is a listed row -- on each
       segment's candidates too, labeled as the segment's leaves are. Each is marked admitted exactly
-      when its uncoalesced form would be, except the columns layout's fused twins, which
-      {!model_default} never picks (gh-ocannl-1306).
+      when its uncoalesced form would be, except the columns layout's fused twins (gh-ocannl-1306):
+      {!model_default} admits them on CUDA and HIP only, where it starts from the seeded plan
+      (gh-ocannl-3209).
 
       [target] (default: the context's) is the target the candidates are ranked for, the lowering
       included ({!model_target}, gh-ocannl-1780). *)

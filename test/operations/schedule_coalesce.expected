@@ -129,10 +129,16 @@ cot: every fused seed survives the cache's structural round trip: true
 cot: the coalesced schedule with its tail unfused computes the serial reference bitwise: true
 cot: every fused seed executes to the serial reference bitwise: true
 tail: the untuned candidates hold no fused columns seed: true
-tail: under a seeded incumbent, the model's walk admits no fused columns seed: true
-tail: under a seeded incumbent, the model's walk admits the family's leaves: true
-tail: under no seeding, the model's walk admits no fused columns seed: true
-tail: under no seeding, the model's walk admits the family's leaves: true
+tail: the model starts from a seeded incumbent on CUDA: true
+tail: on CUDA, the model's walk admits every fused columns seed: true
+tail: on CUDA, the model's walk admits the family's leaves: true
+tail: the model starts from a seeded incumbent on HIP: true
+tail: on HIP, the model's walk admits every fused columns seed: true
+tail: on HIP, the model's walk admits the family's leaves: true
+tail: the model does not start from a seeded incumbent on Metal: true
+tail: on Metal, the model's walk admits no fused columns seed: true
+tail: on Metal, the model's walk admits the family's leaves: true
+tail: where the model does not rank coalesced layouts, it admits no fused one: true
 cot_odd: every partial sum of every pre-activation cell is exact in f32: true
 cot_odd: the executed reference equals the premise's host sums: true
 cot_odd: the reference is the relu of the premise's host sums: true

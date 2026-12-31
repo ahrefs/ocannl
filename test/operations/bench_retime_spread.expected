@@ -54,3 +54,18 @@ two-stage screen: with every second-stage reading refused, the refused ones set 
 two-stage screen: a second-stage call with no reading is kept for the re-timing: true
 screen reading: a resolved minimum reads as itself: true
 screen reading: a clock that resolved nothing gives no reading: true
+one pick: every link that repeats the first choice is taken, with the routine it linked: true
+one pick: a repeat that fell back is refused: true
+one pick: a repeat of a first link that fell back is refused: true
+search rows: a label's reading is its least, and a refused window is none: true
+search rows: only the labels asked about compete: true
+search rows: a lost row is refused: true
+search rows: a row too many is refused: true
+search rows: a row that does not parse is refused: true
+search rows: a family the search never timed is refused: true
+search rows: two readings the file floors to one are refused: true
+search rows: a tie above the least reading is none: true
+calibration file: an empty one is taken: true
+calibration file: one that holds rows is refused: true
+calibration file: one not there yet is taken: true
+calibration file: none named is refused: true

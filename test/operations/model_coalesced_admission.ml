@@ -165,6 +165,21 @@ let tuf_like =
         };
   }
 
+(* The model's walk over [base]'s family at site [what], by the real score: its pick and rank. *)
+let family_walk ~what ?admit ~limits ~coalesced base =
+  let capabilities = BI.no_codegen_capabilities in
+  let score segs = Option.map (Autotune.ranking_ms ~capabilities ~limits segs) ~f:fst in
+  match
+    Autotune.model_family_search ?admit ~coalesced ~capabilities ~is_gpu:true ~is_cpu:false ~limits
+      ~static_indices:[] ~peak_flops:limits.BI.peak_flops
+      ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity base
+  with
+  | Some (Some (p, rank), _, _) ->
+      Stdio.eprintf "model_coalesced_admission: %s coalesced=%b pick %s rank %.6f ms%s\n" what
+        coalesced (Autotune.sketch_params_label p) rank " (not part of the golden)";
+      Some (p, rank)
+  | _ -> None
+
 let () =
   p "the coalesced layouts are ranked where the rate and the capacity both resolve"
     (Autotune.model_ranks_coalesced ~limits:minix_like);
@@ -221,20 +236,7 @@ let () =
     Context.lowered_for_decisions ~name:"mca_outproj" ctx (Train.forward d) Ir.Indexing.Empty
   in
   let capabilities = BI.no_codegen_capabilities in
-  let ranked ~limits segs = Option.map (Autotune.ranking_ms ~capabilities ~limits segs) ~f:fst in
-  let search ~limits ~coalesced () =
-    let score = ranked ~limits in
-    match
-      Autotune.model_family_search ~coalesced ~capabilities ~is_gpu:true ~is_cpu:false ~limits
-        ~static_indices:[] ~peak_flops:limits.peak_flops
-        ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity base
-    with
-    | Some (Some (p, rank), _, _) ->
-        Stdio.eprintf "model_coalesced_admission: coalesced=%b pick %s rank %.6f ms%s\n" coalesced
-          (Autotune.sketch_params_label p) rank " (not part of the golden)";
-        Some (p, rank)
-    | _ -> None
-  in
+  let search ~limits ~coalesced () = family_walk ~what:"b8" ~limits ~coalesced base in
   (* Every coalesced leaf's rank, for the record. *)
   List.iter
     (Autotune.coalesced_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits:minix_like base)
@@ -291,14 +293,8 @@ let () =
     Context.lowered_for_decisions ~name:"mca_wgrad" ctx (Train.forward dw) Ir.Indexing.Empty
   in
   let wg_search ~limits =
-    let score = ranked ~limits in
-    match
-      Autotune.model_family_search ~coalesced:false ~capabilities ~is_gpu:true ~is_cpu:false ~limits
-        ~static_indices:[] ~peak_flops:limits.peak_flops
-        ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity wg_base
-    with
-    | Some (Some (p, _), _, _) -> Some (Autotune.sketch_params_label p)
-    | _ -> None
+    Option.map (family_walk ~what:"wgrad" ~limits ~coalesced:false wg_base) ~f:(fun (p, _) ->
+        Autotune.sketch_params_label p)
   in
   p "at guarded wgrad b8, a tight staged_idle_rate flips 64x64x8/4x4 to 32x32x8/4x4"
     (Option.equal String.equal
@@ -326,20 +322,7 @@ let () =
   let base =
     Context.lowered_for_decisions ~name:"mca_outproj256" ctx (Train.forward d) Ir.Indexing.Empty
   in
-  let capabilities = BI.no_codegen_capabilities in
-  let search ~limits ~coalesced =
-    let score segs = Option.map (Autotune.ranking_ms ~capabilities ~limits segs) ~f:fst in
-    match
-      Autotune.model_family_search ~coalesced ~capabilities ~is_gpu:true ~is_cpu:false ~limits
-        ~static_indices:[] ~peak_flops:limits.BI.peak_flops
-        ~peak_memory_bandwidth:limits.peak_memory_bandwidth ~score ~incumbent:Float.infinity base
-    with
-    | Some (Some (p, rank), _, _) ->
-        Stdio.eprintf "model_coalesced_admission: b256 coalesced=%b pick %s rank %.6f ms%s\n"
-          coalesced (Autotune.sketch_params_label p) rank " (not part of the golden)";
-        Some (p, rank)
-    | _ -> None
-  in
+  let search ~limits ~coalesced = family_walk ~what:"b256" ~limits ~coalesced base in
   let is_coal_k (p : Autotune.sketch_params) =
     match p.sk_coalesce with Some Autotune.Coalesce_contraction -> true | _ -> false
   in
@@ -423,3 +406,44 @@ let () =
     "dropping workgroup capacity on tuf_like flips the coalesced b256 pick to 64x64x128/4x4 bgrid \
      coal-k"
     (Option.equal String.equal (pick_label tuf_noocc) (Some "gpu 64x64x128/4x4 bgrid coal-k nopad"))
+
+(* gh-ocannl-3209: the q/k/v projection with a per-column bias and a relu. Over a seeded incumbent
+   (CUDA and HIP) the model's walk picks a fused columns leaf, ranked strictly below the pick it
+   makes without them; over any other (Metal) it makes that same pick with or without them. *)
+let () =
+  let ctx = Context.cpu () in
+  let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
+  let w = NTDSL.init ~l:"mca_wtail" ~prec:Ir.Ops.single ~o:[ 8; 32 ] ~i:[ 256 ] ~f:cell () in
+  let x = NTDSL.init ~l:"mca_xtail" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 256 ] ~f:cell () in
+  let b = NTDSL.init ~l:"mca_btail" ~prec:Ir.Ops.single ~o:[ 8; 32 ] ~f:cell () in
+  let%op d = relu ((w * x) + b) in
+  let base =
+    Context.lowered_for_decisions ~name:"mca_qkv_tail" ctx (Train.forward d) Ir.Indexing.Empty
+  in
+  let is_fused (q : Autotune.sketch_params) =
+    q.sk_epilogue && match q.sk_coalesce with Some Autotune.Coalesce_columns -> true | _ -> false
+  in
+  let pick ~limits ~admit = family_walk ~what:"qkv_tail" ~admit ~limits ~coalesced:true base in
+  List.iter
+    [
+      ("rog_like", rog_like, BI.cuda_facts, true);
+      ("tuf_like", tuf_like, BI.hip_facts, true);
+      ("rog_like under Metal's facts", rog_like, BI.metal_facts, false);
+    ]
+    ~f:(fun (what, limits, facts, takes_fused) ->
+      let admits =
+        Autotune.model_admits
+          ~coalesced:(Autotune.model_ranks_coalesced ~limits)
+          ~seeding:(Autotune.model_seeding ~facts ~limits)
+      in
+      let with_fused = pick ~limits ~admit:admits
+      and without = pick ~limits ~admit:(fun q -> admits q && not (is_fused q)) in
+      p
+        (Printf.sprintf "on %s at qkv_tail b256, the walk %s" what
+           (if takes_fused then "picks a fused columns leaf, strictly below its pick without them"
+            else "picks as it does without the fused columns leaves"))
+        (match (with_fused, without) with
+        | Some (q, r1), Some (q0, r0) when takes_fused ->
+            is_fused q && (not (is_fused q0)) && Float.(r1 < r0)
+        | Some (q, _), Some (q0, _) -> (not (is_fused q)) && Poly.equal q q0
+        | _ -> false))
