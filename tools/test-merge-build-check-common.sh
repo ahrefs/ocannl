@@ -8,7 +8,7 @@
 # absent paths under fresh scratch. Fixture edits replace the regular files
 # created there. The harness takes no caller-supplied output path. Keep
 # single-member fixtures and their inputs with the member that uses them.
-# affected-reads: tools/owed-run.sh tools/traced-check.sh tools/ci-shard.sh tools/credential-env.sh
+# affected-reads: tools/owed-run.sh tools/traced-check.sh tools/ci-shard.sh tools/credential-env.sh tools/per-test-cap.sh
 # affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
 set -u
 . "$(cd "$(dirname "$0")/../scripts" && pwd)/harness-support.sh"
@@ -153,7 +153,7 @@ fixture() {
   cp "$HERE/merge-build-check.sh" "$HERE/merge-build-check-linux-scripts.pl" \
     "$HERE/merge-build-check-cache-key.pl" "$HERE/merge-build-check-cache-io.pl" \
     "$HERE/opam-env.sh" "$HERE/owed-run.sh" "$HERE/fleet-worker-candidates.sh" \
-    "$HERE/traced-check.sh" "$HERE/ci-shard.sh" "$HERE/credential-env.sh" "$R/tools/"
+    "$HERE/traced-check.sh" "$HERE/ci-shard.sh" "$HERE/credential-env.sh" "$HERE/per-test-cap.sh" "$R/tools/"
   # The ask (--list) answers each path after --files from FAKE_REACH's `PATH<TAB>COMMAND` lines,
   # no such file reaching nothing, or fails: always with FAKE_ASK_RC, or naming FAKE_ASK_FAILS_ON.
   cat >"$R/tools/test-harnesses.sh" <<'FAKE'

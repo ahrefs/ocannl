@@ -348,6 +348,7 @@ tools/test-leg-plan.sh	tools/leg-slot-plan.sh	declares	-
 tools/test-leg-plan.sh	tools/opam-env.sh
 tools/test-leg-plan.sh	tools/owed-run.sh
 tools/test-leg-plan.sh	tools/owed-run.sh	declares	-
+tools/test-leg-plan.sh	tools/per-test-cap.sh
 tools/test-leg-plan.sh	tools/test-leg-plan.sh
 tools/test-leg-run-report.sh	.github/fleet-leg
 tools/test-leg-run-report.sh	.github/fleet-leg	declares	-
@@ -500,6 +501,7 @@ tools/test-merge-build-check-owed.sh	tools/merge-build-check-cache-key.pl
 tools/test-merge-build-check-owed.sh	tools/merge-build-check-linux-scripts.pl
 tools/test-merge-build-check-owed.sh	tools/merge-build-check.sh
 tools/test-merge-build-check-owed.sh	tools/opam-env.sh
+tools/test-merge-build-check-owed.sh	tools/owed-run-report.sh
 tools/test-merge-build-check-owed.sh	tools/owed-run-report.sh	declares	--only '#owed-record'
 tools/test-merge-build-check-owed.sh	tools/owed-run.sh
 tools/test-merge-build-check-owed.sh	tools/per-test-cap.sh
@@ -601,6 +603,7 @@ tools/test-owed-run-tty.sh	scripts/harness-support.sh
 tools/test-owed-run-tty.sh	tools/opam-env.sh
 tools/test-owed-run-tty.sh	tools/owed-run.sh
 tools/test-owed-run-tty.sh	tools/owed-run.sh	declares	-
+tools/test-owed-run-tty.sh	tools/per-test-cap.sh
 tools/test-owed-run-tty.sh	tools/test-owed-run-tty.sh
 tools/test-pin-revisions.sh	.github/actions/pin-revisions/resolve.sh
 tools/test-pin-revisions.sh	scripts/harness-support.sh

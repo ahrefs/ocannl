@@ -4,7 +4,7 @@
 # change reaches -- ran on the PR's head.
 # Usage:
 #   tools/owed-run.sh record [RUN|last] [--print]  # publish a finished tools/test-run.sh run
-#   tools/owed-run.sh preflight run --expect-backend cc DUNE_ARGS...
+#   tools/owed-run.sh preflight run --expect-backend cc [--cap N] DUNE_ARGS...
 #   tools/owed-run.sh add LINE                     # publish a line `record --print` printed
 #   tools/owed-run.sh waive --head SHA --reason TEXT  # publish a waiver for exactly that head
 #   tools/owed-run.sh check HEAD NEED...           # the merge build's reader (NEED: runtest | train |
@@ -44,6 +44,13 @@
 # Refused otherwise, nothing published.
 # `preflight` reads only the literal argv after `tools/test-run.sh` in a proposed fleet
 # request, in the spaced `run --expect-backend cc` form followed by the Dune allowlist below.
+# One `--cap N` may stand between the two (gh-ocannl-3267), N in seconds without leading zeros and
+# at least the run cap tools/test-run.sh gives those targets by default, so it can only lengthen the
+# run. `leg-record` reads the same words of the finished leg's request by the same rule
+# (request_cover). Refused by both: a smaller cap, `--cap 0` (a leg needs a bound), `--cap=N`, a
+# second `--cap`, `--cap` anywhere else, and every other option of tools/test-run.sh (`--test-cap`
+# bounds each test, which only shortens a cc run; `--targets-file` hides the targets). `record RUN`
+# reads no cap: a run that exited 0 under any cap ran all its targets.
 # It prints the eligible coverage (exit 0) or a diagnostic (exit 1), a command too short to count
 # included: the fleet reads 2 as "could not say" and starts the run (.github/fleet-leg). Exit 2 is
 # left for a call that gives no command at all. It runs nothing, writes nothing, and reads no
@@ -502,6 +509,35 @@ cmd_cover() {
   cover=${cover# }
 }
 
+# request_cover REQUEST: `cover` for a request's words after `run --expect-backend cc` (printf %q
+# output): an optional leading `--cap N` that does not shorten the run, then a cmd_cover command.
+# Exit 2 when the default caps cannot be read. A refusal over the cap leaves its reason in `cap_why`.
+request_cover() {
+  local request=$1 cap= least
+  cap_why=
+  if [[ $request =~ ^--cap\ ([1-9][0-9]{0,8})\ (.*)$ ]]; then
+    cap=${BASH_REMATCH[1]} request=${BASH_REMATCH[2]}
+  fi
+  if ! cmd_cover "$request"; then
+    case " $request" in *' --cap'*) cap_why="the one form a cap may take is 'run --expect-backend cc --cap N DUNE_ARGS...', N a positive number of seconds" ;; esac
+    return 1
+  fi
+  [ -n "$cap" ] || return 0
+  # shellcheck source=per-test-cap.sh
+  . "$root/tools/per-test-cap.sh" && [ -n "${RUN_CAP_DEFAULT:-}" ] || return 2
+  # The coverage, not test_cap_reaches: cmd_cover has already reduced the command to these words.
+  case " $cover " in
+    *' slow '* | */slow-*) least=$SLOW_RUN_CAP_DEFAULT ;;
+    *' train '* | */train-*) least=$TRAIN_RUN_CAP_DEFAULT ;;
+    *) least=$RUN_CAP_DEFAULT ;;
+  esac
+  [ "$cap" -ge "$least" ] || {
+    cap_why="--cap $cap is below the ${least}s these targets get without it; name at least that, or leave --cap out"
+    cover=
+    return 1
+  }
+}
+
 # valid_harness_member / valid_runtest_alias / linux_targets_cover: strict allowlist for
 # scoped Linux shell-leg targets (gh-ocannl-2414).
 valid_harness_member() {
@@ -747,10 +783,14 @@ record_run() {
       die "record: could not read $run/fleet-leg-command"
     [[ $requested_cmd != *$'\n'* ]] && [ -n "${requested_cmd% }" ] ||
       die "record: $run did not request an owed-run command"
-    if ! cmd_cover "$requested_cmd"; then
-      printf '%s\n' "$me: recorded nothing (ineligible leg: $run did not request an owed-run command: '${requested_cmd% }')"
-      return 0
-    fi
+    request_cover "$requested_cmd"
+    case $? in
+      0) ;;
+      1)
+        printf '%s\n' "$me: recorded nothing (ineligible leg: $run did not request an owed-run command: '${requested_cmd% }'${cap_why:+; $cap_why})"
+        return 0 ;;
+      *) die "record: cannot read the default run caps in tools/per-test-cap.sh" ;;
+    esac
     requested_cover=$cover
   fi
   c=$(sed -n 1p "$run/cmd" 2>/dev/null) c=${c% }
@@ -1479,16 +1519,21 @@ case $verb in
     [ $# -le 1 ] || die "linux-shell-pointer: at most one WORKTREE"
     linux_shell_last_pointer "${1:-$root}" || die "linux-shell-pointer: cannot determine receipt pointer (set HOME or OCANNL_TOOL_TEST_RUNS)" ;;
   preflight)
-    [ $# -gt 0 ] || die "preflight: expected run --expect-backend cc DUNE_ARGS..."
+    [ $# -gt 0 ] || die "preflight: expected run --expect-backend cc [--cap N] DUNE_ARGS..."
     # DUNE_ARGS are required though `run` defaults them to `runtest`: tools/test-run.sh binds no
     # creditable request to a leg that leaves them out (its `fleet_leg_cmd`).
     if [ $# -lt 4 ] || [ "$1" != run ] || [ "$2" != --expect-backend ] || [ "$3" != cc ]; then
-      printf '%s\n' "$me: preflight: use the spaced 'run --expect-backend cc DUNE_ARGS...' form" >&2
+      printf '%s\n' "$me: preflight: use the spaced 'run --expect-backend cc [--cap N] DUNE_ARGS...' form" >&2
       exit 1
     fi
     shift 3
-    if ! cmd_cover "$(printf '%q ' "$@")"; then
-      if [ -n "$directory_slow" ]; then
+    request_cover "$(printf '%q ' "$@")"
+    rc=$?
+    [ "$rc" -lt 2 ] || die "preflight: cannot read the default run caps in tools/per-test-cap.sh"
+    if [ "$rc" != 0 ]; then
+      if [ -n "$cap_why" ]; then
+        printf '%s\n' "$me: preflight: $cap_why." >&2
+      elif [ -n "$directory_slow" ]; then
         printf "%s\n" "$me: preflight: $directory_slow is ineligible. Use @slow or explicit ${directory_slow}-NAME aliases." >&2
       else
         printf '%s\n' "$me: preflight: ineligible Dune arguments. See the FULL, TRAIN and SLOW forms in tools/owed-run.sh --help." >&2
@@ -1510,7 +1555,7 @@ case $verb in
     [ "$(cat "$1/expect-backend" 2>/dev/null)" = cc ] || exit 1
     [ -f "$1/fleet-leg-command" ] || exit 1
     req_cmd=$(cat "$1/fleet-leg-command" 2>/dev/null) || exit 1
-    [[ $req_cmd != *$'\n'* ]] && [ -n "${req_cmd% }" ] && cmd_cover "$req_cmd" || exit 1
+    [[ $req_cmd != *$'\n'* ]] && [ -n "${req_cmd% }" ] && request_cover "$req_cmd" || exit 1
     req_cover=$cover
     eff_cmd=$(sed -n 1p "$1/cmd" 2>/dev/null) eff_cmd=${eff_cmd% }
     cmd_cover "$eff_cmd" && [ "$cover" = "$req_cover" ] || exit 1

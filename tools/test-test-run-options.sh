@@ -74,7 +74,7 @@ leg_125() {
   local path="$TMP/leg record" other_path="$TMP/other leg" target=@test/training/train-receipt
   local link="$TMP/leg-receipt-link" gpu_link="$TMP/leg-receipt-link-gpu"
   local foreign_link="$TMP/leg-receipt-link-foreign" plain_link="$TMP/leg-receipt-link-plain"
-  local local_link="$TMP/leg-receipt-link-local" dirty_link="$TMP/leg-receipt-link-dirty" cc_dir gpu_dir
+  local local_link="$TMP/leg-receipt-link-local" dirty_link="$TMP/leg-receipt-link-dirty" cc_dir gpu_dir cap_dir cap_rc cap_calls
   local env_bin="$TMP/leg125-env-bin" env_out="$TMP/leg125-child-env" saved_repeat_bin=$repeat_bin
   local launch_wrap="$TMP/leg125-launch" launch_env_out="$TMP/leg125-launch-env"
   local FLEET_LEG_RUN_RECORD FLEET_LEG_RECEIPT_LINK FLEET_LEG_RECEIPT_DIR
@@ -182,6 +182,26 @@ EOF
   else
     report 1 'a following eligible cc run in the same leg upgrades a non-cc receipt symlink' \
       "exit $argv_rc; receipt: $argv_dir; link: $(readlink "$gpu_link" 2>/dev/null || echo absent)"
+  fi
+
+  # gh-ocannl-3267: a `--cap N` between the backend and dune's arguments stays in the raw request,
+  # and owed-run.sh qualifies the receipt: a trailing focused run does not take its link. The cap is
+  # above the target's two-hour default, so the one the run records is the request's.
+  export FLEET_LEG_RECEIPT_LINK="$TMP/leg-receipt-link-cap"
+  rm -f "$FLEET_LEG_RECEIPT_LINK"
+  argv_probe owed-receipt-cap run --expect-backend cc --cap 9000 build "$target" -j 1
+  cap_dir=$argv_dir cap_rc=$argv_rc cap_calls=$argv_calls
+  [ -z "$cap_dir" ] || : >"$cap_dir/dirty" # this fixture is no checkout, so its run recorded no state
+  argv_probe owed-receipt-cap-trailing run --expect-backend cc build @test/operations/runtest-focused -j 1
+  if [ "$cap_rc/$argv_rc" = 0/0 ] && [ -n "$cap_dir" ] && [ "$cap_dir" != "$argv_dir" ] &&
+     [ "$cap_calls" = "build --no-buffer $target -j 1" ] &&
+     cmp -s "$cap_dir/fleet-leg-command" <(printf -- '--cap 9000 build %s -j 1 \n' "$target") &&
+     [ "$(cat "$cap_dir/cap" 2>/dev/null)" = 9000 ] &&
+     [ "$(readlink "$FLEET_LEG_RECEIPT_LINK")" = "$cap_dir" ]; then
+    report 0 'a fleet run with a longer --cap runs under it, records it in the raw request and keeps its qualifying receipt'
+  else
+    report 1 'a fleet run with a longer --cap runs under it, records it in the raw request and keeps its qualifying receipt' \
+      "exits $cap_rc/$argv_rc; receipt: $cap_dir; cap: $(cat "$cap_dir/cap" 2>/dev/null); request: $(cat "$cap_dir/fleet-leg-command" 2>/dev/null); link: $(readlink "$FLEET_LEG_RECEIPT_LINK" 2>/dev/null || echo absent); Dune: $cap_calls"
   fi
 
   export FLEET_LEG_RECEIPT_LINK="$TMP/leg-receipt-link-equals"
