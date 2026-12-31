@@ -70,7 +70,7 @@ let make_p ~dsl_name ~opt_label ~late ~loc ?is_primitive ?value ?values ?param_i
           Some
             [%e
               guard_dsl_open
-                (add_module_qualifier_to_applied_function ~module_name:"NTDSL" ?is_primitive
+                (add_module_qualifier_to_applied_function ~target:`Initializer ?is_primitive
                    ~shadows_dsl:(is_own ~late) c)]]
     | None -> [%expr None]
   in

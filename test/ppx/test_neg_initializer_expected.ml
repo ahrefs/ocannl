@@ -11,30 +11,35 @@ module DSL_modules =
     module Ir = Ir
     module Shape = Shape
     module Tensor = Tensor
-    module TDSL =
+    open
       struct
-        include TDSL
-        let negative =
-          let open! TDSL.O in
-            let __ocannl_body x =
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> TDSL.neg x) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_neg_initializer.ml:6" ~arity:1
-                (function | x::[] -> __ocannl_body x | _ -> assert false) in
-            fun x ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
-                (fun () -> __ocannl_body x)
-        module O =
+        module Ocannl_extended_tdsl =
           struct
-            open
+            include TDSL
+            let negative =
+              let open! TDSL.O in
+                let __ocannl_body x =
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> TDSL.neg x) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_neg_initializer.ml:6"
+                    ~arity:1
+                    (function | x::[] -> __ocannl_body x | _ -> assert false) in
+                fun x ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+                    (fun () -> __ocannl_body x)
+            module O =
               struct
-                module Ocannl_ext_callees = struct let ext_0 = negative end
+                open
+                  struct
+                    module Ocannl_ext_callees =
+                      struct let ext_0 = negative end
+                  end
+                include TDSL.O
+                let negative ?label ?node_label x =
+                  Ocannl_ext_callees.ext_0 x ?label ?node_label ()
               end
-            include TDSL.O
-            let negative ?label ?node_label x =
-              Ocannl_ext_callees.ext_0 x ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -56,4 +61,5 @@ module DSL_modules =
               Ocannl_ext_callees.ext_0 x ?label ?node_label ()
           end
       end
+    module TDSL = Ocannl_extended_tdsl
   end

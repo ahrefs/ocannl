@@ -7,293 +7,319 @@ module DSL_modules =
     module Ir = Ir
     module Shape = Shape
     module Tensor = Tensor
-    module TDSL =
+    open
       struct
-        include TDSL
-        let other_name =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let my_sub a b =
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.sub a b) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> my_sub a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:19"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and let_bound =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let add a b =
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.sub a b) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> add a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:23"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and let_pattern =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let (add, _) = ((fun a b -> NTDSL.sub a b), ()) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> add a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:27"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and let_rec =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let rec add ?label:_ ?(swap= true) a b =
-                if swap
-                then add ?label:(Some ["add"]) ~swap:false b a
-                else
+        module Ocannl_extended_tdsl =
+          struct
+            include TDSL
+            let other_name =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let my_sub a b =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub a b) in
                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> NTDSL.sub a b) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> add a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:31"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and let_outer_name =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let add a b =
-                let sum = add ?label:(Some ["sum"]) a b in
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.sub sum b) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> add a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:37"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and parameter =
-          let open! TDSL.O in
-            fun ~add:(add : Tensor.t -> Tensor.t -> Tensor.op_fun) a b ->
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> add a b)
-        and branch_scope =
-          let open! TDSL.O in
-            fun ~own a b ->
-              if own
-              then
-                let add a b =
+                    (fun () -> my_sub a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:19"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and let_bound =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let add a b =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub a b) in
                   Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                    (fun () -> NTDSL.sub a b) in
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> add a b)
-              else
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> TDSL.add a b)
-        and sequence =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let add a b =
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.sub a b) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> ignore b);
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> add a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:53"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and infix =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let (-) a b =
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.add a b) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__ (fun () -> a - b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:58"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and power =
-          let open! TDSL.O in
-            let __ocannl_body a =
-              let ( **. ) base _ =
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.relu base) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> a **. (TDSL.number ?label:None 2.0)) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:62"
-                ~arity:1
-                (function | a::[] -> __ocannl_body a | _ -> assert false) in
-            fun a ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
-                (fun () -> __ocannl_body a)
-        and pipeline =
-          let open! TDSL.O in
-            fun ~own a b ->
-              let sub b a =
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.sub b a) in
-              let add b a =
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.sub a b) in
-              let __x = (+) ?label:None a (TDSL.number ?label:None 0.0) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () ->
-                   (if own
-                    then
-                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                        (fun () -> sub b)
+                    (fun () -> add a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:23"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and let_pattern =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let (add, _) = ((fun a b -> NTDSL.sub a b), ()) in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> add a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:27"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and let_rec =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let rec add ?label:_ ?(swap= true) a b =
+                    if swap
+                    then add ?label:(Some ["add"]) ~swap:false b a
                     else
                       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                        (fun () -> add b)) __x)
-        and escaped_head =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let add a b =
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.sub a b) in
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> add a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:74"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and name_from_open =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let open! Own_add in
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> TDSL.add a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:79"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and let_then_open =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              let add a _ =
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> NTDSL.relu a) in
-              let _ = add in
-              let open! Own_add in
-                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                  (fun () -> add a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:84"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        and mul =
-          let open! TDSL.O in
-            let __ocannl_body a b =
-              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
-                (fun () -> TDSL.pointmul a b) in
-            let __ocannl_scheme =
-              Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:91"
-                ~arity:2
-                (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
-            fun a b ->
-              Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
-                (fun () -> __ocannl_body a b)
-        module O =
-          struct
-            open
+                        (fun () -> NTDSL.sub a b) in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> add a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:31"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and let_outer_name =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let add a b =
+                    let sum = add ?label:(Some ["sum"]) a b in
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub sum b) in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> add a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:37"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and parameter =
+              let open! TDSL.O in
+                fun ~add:(add : Tensor.t -> Tensor.t -> Tensor.op_fun) a b ->
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> add a b)
+            and branch_scope =
+              let open! TDSL.O in
+                fun ~own a b ->
+                  if own
+                  then
+                    let add a b =
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> NTDSL.sub a b) in
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> add a b)
+                  else
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> TDSL.add a b)
+            and sequence =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let add a b =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub a b) in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> ignore b);
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> add a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:53"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and infix =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let (-) a b =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.add a b) in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> a - b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:58"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and power =
+              let open! TDSL.O in
+                let __ocannl_body a =
+                  let ( **. ) base _ =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.relu base) in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> a **. (TDSL.number ?label:None 2.0)) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:62"
+                    ~arity:1
+                    (function | a::[] -> __ocannl_body a | _ -> assert false) in
+                fun a ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
+                    (fun () -> __ocannl_body a)
+            and pipeline =
+              let open! TDSL.O in
+                fun ~own a b ->
+                  let sub b a =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub b a) in
+                  let add b a =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub a b) in
+                  let __x = (+) ?label:None a (TDSL.number ?label:None 0.0) in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () ->
+                       (if own
+                        then
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> sub b)
+                        else
+                          Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                            (fun () -> add b)) __x)
+            and escaped_head =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let add a b =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.sub a b) in
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> add a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:74"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and name_from_open =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let open! Own_add in
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> TDSL.add a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:79"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and let_then_open =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  let add a _ =
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> NTDSL.relu a) in
+                  let _ = add in
+                  let open! Own_add in
+                    Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                      (fun () -> add a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:84"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            and mul =
+              let open! TDSL.O in
+                let __ocannl_body a b =
+                  Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                    (fun () -> TDSL.pointmul a b) in
+                let __ocannl_scheme =
+                  Tensor.Scheme.For_ppx.deferred
+                    ~name:"%op function at ./test_extend_dsls_own_names.ml:91"
+                    ~arity:2
+                    (function
+                     | a::b::[] -> __ocannl_body a b
+                     | _ -> assert false) in
+                fun a b ->
+                  Tensor.Scheme.For_ppx.apply __ocannl_scheme [a; b]
+                    (fun () -> __ocannl_body a b)
+            module O =
               struct
-                module Ocannl_ext_callees =
+                open
                   struct
-                    let ext_0 = other_name
-                    and ext_1 = let_bound
-                    and ext_2 = let_pattern
-                    and ext_3 = let_rec
-                    and ext_4 = let_outer_name
-                    and ext_5 = parameter
-                    and ext_6 = branch_scope
-                    and ext_7 = sequence
-                    and ext_8 = infix
-                    and ext_9 = power
-                    and ext_10 = pipeline
-                    and ext_11 = escaped_head
-                    and ext_12 = name_from_open
-                    and ext_13 = let_then_open
-                    and ext_14 = mul
+                    module Ocannl_ext_callees =
+                      struct
+                        let ext_0 = other_name
+                        and ext_1 = let_bound
+                        and ext_2 = let_pattern
+                        and ext_3 = let_rec
+                        and ext_4 = let_outer_name
+                        and ext_5 = parameter
+                        and ext_6 = branch_scope
+                        and ext_7 = sequence
+                        and ext_8 = infix
+                        and ext_9 = power
+                        and ext_10 = pipeline
+                        and ext_11 = escaped_head
+                        and ext_12 = name_from_open
+                        and ext_13 = let_then_open
+                        and ext_14 = mul
+                      end
                   end
+                include TDSL.O
+                let other_name ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
+                and let_bound ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
+                and let_pattern ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
+                and let_rec ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_3 a b ?label ?node_label ()
+                and let_outer_name ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_4 a b ?label ?node_label ()
+                and parameter ?label ?node_label
+                  ~add:(add : Tensor.t -> Tensor.t -> Tensor.op_fun) a b =
+                  Ocannl_ext_callees.ext_5 ~add a b ?label ?node_label ()
+                and branch_scope ?label ?node_label ~own a b =
+                  Ocannl_ext_callees.ext_6 ~own a b ?label ?node_label ()
+                and sequence ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_7 a b ?label ?node_label ()
+                and infix ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_8 a b ?label ?node_label ()
+                and power ?label ?node_label a =
+                  Ocannl_ext_callees.ext_9 a ?label ?node_label ()
+                and pipeline ?label ?node_label ~own a b =
+                  Ocannl_ext_callees.ext_10 ~own a b ?label ?node_label ()
+                and escaped_head ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_11 a b ?label ?node_label ()
+                and name_from_open ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_12 a b ?label ?node_label ()
+                and let_then_open ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_13 a b ?label ?node_label ()
+                and mul ?label ?node_label a b =
+                  Ocannl_ext_callees.ext_14 a b ?label ?node_label ()
               end
-            include TDSL.O
-            let other_name ?label ?node_label a b =
-              Ocannl_ext_callees.ext_0 a b ?label ?node_label ()
-            and let_bound ?label ?node_label a b =
-              Ocannl_ext_callees.ext_1 a b ?label ?node_label ()
-            and let_pattern ?label ?node_label a b =
-              Ocannl_ext_callees.ext_2 a b ?label ?node_label ()
-            and let_rec ?label ?node_label a b =
-              Ocannl_ext_callees.ext_3 a b ?label ?node_label ()
-            and let_outer_name ?label ?node_label a b =
-              Ocannl_ext_callees.ext_4 a b ?label ?node_label ()
-            and parameter ?label ?node_label
-              ~add:(add : Tensor.t -> Tensor.t -> Tensor.op_fun) a b =
-              Ocannl_ext_callees.ext_5 ~add a b ?label ?node_label ()
-            and branch_scope ?label ?node_label ~own a b =
-              Ocannl_ext_callees.ext_6 ~own a b ?label ?node_label ()
-            and sequence ?label ?node_label a b =
-              Ocannl_ext_callees.ext_7 a b ?label ?node_label ()
-            and infix ?label ?node_label a b =
-              Ocannl_ext_callees.ext_8 a b ?label ?node_label ()
-            and power ?label ?node_label a =
-              Ocannl_ext_callees.ext_9 a ?label ?node_label ()
-            and pipeline ?label ?node_label ~own a b =
-              Ocannl_ext_callees.ext_10 ~own a b ?label ?node_label ()
-            and escaped_head ?label ?node_label a b =
-              Ocannl_ext_callees.ext_11 a b ?label ?node_label ()
-            and name_from_open ?label ?node_label a b =
-              Ocannl_ext_callees.ext_12 a b ?label ?node_label ()
-            and let_then_open ?label ?node_label a b =
-              Ocannl_ext_callees.ext_13 a b ?label ?node_label ()
-            and mul ?label ?node_label a b =
-              Ocannl_ext_callees.ext_14 a b ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -489,6 +515,7 @@ module DSL_modules =
               Ocannl_ext_callees.ext_14 a b ?label ?node_label ()
           end
       end
+    module TDSL = Ocannl_extended_tdsl
   end
 let () =
   let source =
