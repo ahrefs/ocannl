@@ -663,10 +663,15 @@ absent '@runtest' "$remote_root/commands"
 # start and after its suite, as the box's `fleet-worker.sh execution slot --holders` lists them
 # (gh-ocannl-1417): the fake one tests the slot files' real flocks and names the holder each fixture
 # batch records beside its slot file; sweep_components.sh holds the reader to the fleet's format.
+# A holder lives as long as this harness, not for a fixed time: how long the units before its kill
+# take is the runner's, and a holder that ended first freed its slot under a later case
+# (gh-ocannl-3224). It is told the harness's pid, so one that starts after the harness was killed ends
+# too; the signal test is for a Windows parent ended from outside MSYS, which may reparent nothing.
 token_holder() { # slot-file -- a batch holding that slot until killed; its pid in token_holder_pid
   perl -e 'use Fcntl ":flock"; open(my $h, ">>", $ARGV[0]) or die; flock($h, LOCK_EX) or die;
     open(my $p, ">", "$ARGV[0].holder") or die; print $p "$$\n"; close $p;
-    open(my $r, ">", "$ARGV[0].ready") or die; close $r; sleep 120' "$1" &
+    open(my $r, ">", "$ARGV[0].ready") or die; close $r;
+    sleep 1 while getppid == $ARGV[1] && kill 0, $ARGV[1]' "$1" "$$" &
   token_holder_pid=$!
   local waited=0
   until [ -e "$1.ready" ]; do
