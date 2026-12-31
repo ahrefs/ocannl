@@ -1968,6 +1968,37 @@ shared_through() { # NAME: run every stage not yet run, up to and including NAME
     shared_done=$i
   done
 }
+# Write a mutant of SRC to DST: COMMAND, given SRC as its last word, prints it.
+# 1 where the mutant was not made: a step failed, or DST is SRC but for its
+# final newlines.
+# $cut_why then names the step, NAME, its exit status and what it said.
+cut_mutant() { # NAME SRC DST COMMAND [ARG...]
+  local name=$1 src=$2 dst=$3 step=$4 said= rc=0
+  shift 3
+  cut_why=
+  if [ ! -r "$src" ]; then cut_why="source: $name (not readable)"; return 1; fi
+  said=$( { "$@" "$src" >"$dst"; } 2>&1 ) || rc=$?
+  if [ "$rc" = 0 ]; then
+    step=cmp
+    said=$(cmp -s "$src" "$dst" 2>&1) || rc=$?
+    # awk and BSD sed end the last line whether or not they matched anything.
+    [ "$rc" != 1 ] || [ "$(cat "$src")" != "$(cat "$dst")" ] || rc=0
+    case $rc in
+      0) cut_why="cmp: $name was not rewritten (exit 0)"; return 1 ;;
+      1)
+        rc=0
+        case $dst in
+          *.py)
+            step=py_compile
+            said=$(PYTHONPYCACHEPREFIX="$TMP/pyc" python3 -m py_compile "$dst" 2>&1) || rc=$? ;;
+          *) step="bash -n"; said=$(bash -n "$dst" 2>&1) || rc=$? ;;
+        esac ;;
+    esac
+  fi
+  [ "$rc" != 0 ] || return 0
+  cut_why="$step: $name (exit $rc)${said:+: $said}"
+  return 1
+}
 # Check exactly the literal stock path spelling. The only allowed occurrence
 # is its default assignment in this file. Shell aliases, expansions and
 # dynamically built paths are outside this check.

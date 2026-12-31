@@ -18,9 +18,15 @@ my $matches = sub {
   return 0;
 };
 sub read_z {
-  my ($a, $b) = @_;
-  open my $fh, "-|", "git", "-C", $root, "diff", "-z", "-M", "--name-status", $a, $b or exit 1;
-  local $/; my $raw = <$fh>; close $fh or exit 1;
+  my ($side, $a, $b) = @_;
+  my $failed = sub {
+    print STDERR "merge-build-check-linux-scripts.pl: could not read the paths the $side side changed (git diff $_[0])\n";
+    exit 1;
+  };
+  open my $fh, "-|", "git", "-C", $root, "diff", "-z", "-M", "--name-status", $a, $b
+    or $failed->("did not start: $!");
+  local $/; my $raw = <$fh>;
+  close $fh or $failed->($? & 127 ? "signal " . ($? & 127) : $? ? "exit " . ($? >> 8) : "pipe: $!");
   my @toks = split /\0/, (defined $raw ? $raw : "");
   my (@paths, @pairs);
   my $i = 0;
@@ -36,8 +42,8 @@ sub read_z {
   }
   return (\@paths, \@pairs);
 }
-my (undef, $bpairs) = read_z($mb, $base);
-my ($hpaths, undef) = read_z($mb, $head);
+my (undef, $bpairs) = read_z("base", $mb, $base);
+my ($hpaths, undef) = read_z("head", $mb, $head);
 my (%seen_h, %seen_r, %seen_u);
 my $clean = sub { my ($x) = @_; $x =~ m{\A[A-Za-z0-9_./-]+\z} && $x !~ m{\A[-/]} && $x !~ m{(?:\A|/)\.\.(?:/|\z)} };
 my $escape = sub {

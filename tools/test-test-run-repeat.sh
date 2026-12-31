@@ -1159,11 +1159,11 @@ ML
     harness_abandon "repeat-steps.sh is not staged beside $SRC; cannot cut leg 84 mutant"
     return
   }
-  direct_mutant=$(SRC=${SRC%/*}/repeat-steps.sh mutant no-direct-replay '
+  direct_mutant=$TMP/no-direct-replay.sh
+  if ! cut_mutant repeat-steps.sh "${SRC%/*}/repeat-steps.sh" "$direct_mutant" awk '
     /^      if \[ "\$pre" = replay \]; then$/ && !done { sub(/"\$pre" = replay/, "\"$pre\" = none"); done = 1 }
-    { print }')
-  if [ -z "$direct_mutant" ] || ! grep -q '"$pre" = none' "$direct_mutant"; then
-    report 1 "$direct_nc_label" "the mutant was not made"
+    { print }'; then
+    report 1 "$direct_nc_label" "the mutant was not made: $cut_why"
   else
     cp "$direct_mutant" "$direct_root/tools/repeat-steps.sh"
     direct_probe mutant "$direct_root/tools/test-run.sh" --direct 2 @t/runtest-det @t/runtest-envp @t/runtest-inalias
@@ -1180,11 +1180,11 @@ ML
   rm -rf "$direct_fd_root"
   mkdir -p "$direct_fd_root"
   cp -R "$direct_root/tools" "$direct_root/scripts" "$direct_root/t" "$direct_root/dune-project" "$direct_fd_root/"
-  perl -0pe 's/stderr=err,\s*pass_fds=INHERITED\)/stderr=err)/' "$HERE/replay-rules.py" \
-    >"$direct_fd_root/tools/replay-rules.py"
-  if grep -q 'pass_fds=INHERITED' "$direct_fd_root/tools/replay-rules.py" ||
-     ! PYTHONPYCACHEPREFIX="$TMP/pyc" python3 -m py_compile "$direct_fd_root/tools/replay-rules.py"; then
-    report 1 "$direct_fd_label" "the mutant was not made"
+  if ! cut_mutant replay-rules.py "$HERE/replay-rules.py" "$direct_fd_root/tools/replay-rules.py" \
+         perl -0pe 's/stderr=err,\s*pass_fds=INHERITED\)/stderr=err)/' ||
+     { grep -q 'pass_fds=INHERITED' "$direct_fd_root/tools/replay-rules.py" &&
+       cut_why="grep: replay-rules.py still holds pass_fds=INHERITED"; }; then
+    report 1 "$direct_fd_label" "the mutant was not made: $cut_why"
   else
     direct_escape escape-fd "$direct_fd_root/tools/test-run.sh"
     if [ -n "$direct_escaped" ] && [ "$direct_rc" != 2 ] &&

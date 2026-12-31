@@ -182,9 +182,9 @@ pp_range_check
 if [ -z "$pp_range_detail" ]; then report 0 "prepush --since OLD..NEW: affected is asked the range itself, and --list prints its filtered list";
 else report 1 "prepush --since OLD..NEW: affected is asked the range itself, and --list prints its filtered list" "$pp_range_detail"; fi
 # Negative control: a range handed to affected as --since must lose the oracle.
-if ! perl -pe 's/^    \*\.\.\*\) pp_since=\("\$pp_base"\) /    *..*) pp_since=(--since "\$pp_base") /' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh" ||
-   cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
-  report 1 "prepush --since OLD..NEW: a mutant asking --since OLD..NEW loses the oracle" "mutant was not made"
+if ! cut_mutant prepush-rewrite.sh "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" \
+     perl -pe 's/^    \*\.\.\*\) pp_since=\("\$pp_base"\) /    *..*) pp_since=(--since "\$pp_base") /'; then
+  report 1 "prepush --since OLD..NEW: a mutant asking --since OLD..NEW loses the oracle" "the mutant was not made: $cut_why"
 else
   pp_range_check
   if [ -n "$pp_range_detail" ]; then report 0 "prepush --since OLD..NEW: a mutant asking --since OLD..NEW loses the oracle";
@@ -245,9 +245,9 @@ if ! ps -o command= -p "$$" >/dev/null 2>&1; then
 else
 pp_term_check
 if [ -z "$pp_term_detail" ]; then report 0 "$pp_term_label"; else report 1 "$pp_term_label" "$pp_term_detail"; fi
-perl -pe 's/^      if \[ -n "\$\{relay_pinned:-\}" \]; then$/      if false; then/' "$SRC" >"$repeat_root/tools/test-run.sh"
-if cmp -s "$SRC" "$repeat_root/tools/test-run.sh"; then
-  report 1 "$pp_term_control" "mutant was not made"
+if ! cut_mutant test-run.sh "$SRC" "$repeat_root/tools/test-run.sh" \
+     perl -pe 's/^      if \[ -n "\$\{relay_pinned:-\}" \]; then$/      if false; then/'; then
+  report 1 "$pp_term_control" "the mutant was not made: $cut_why"
 else
   pp_term_check
   case $pp_term_detail in
@@ -320,9 +320,9 @@ pp_scan_probes() {
     report 0 "$label"
   else report 1 "$label" "${pp_scan_detail:-the linker warning reached the run log}"; fi
   label='prepush without the early notice loses the scan timing oracle'
-  sed 's/; prepush_scan_alert "$run_dir"; done/; done/' "$SRC" >"$repeat_root/tools/test-run.sh"
-  if cmp -s "$SRC" "$repeat_root/tools/test-run.sh"; then
-    report 1 "$label" "mutant was not made"
+  if ! cut_mutant test-run.sh "$SRC" "$repeat_root/tools/test-run.sh" \
+       sed 's/; prepush_scan_alert "$run_dir"; done/; done/'; then
+    report 1 "$label" "the mutant was not made: $cut_why"
   else
     pp_scan_check pp-scan-mutant
     case $pp_scan_detail in
@@ -482,9 +482,9 @@ pp_limit_source_checks() {
 pp_limit_source_checks
 
 # Negative control: accepting the flag without passing it through must fail.
-perl -pe 's/^    pp_query --referenced-only$/    pp_query/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
-if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
-  report 1 "prepush --referenced-only: missing-forwarding mutant loses the oracle" "mutant was not made"
+if ! cut_mutant prepush-rewrite.sh "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" \
+     perl -pe 's/^    pp_query --referenced-only$/    pp_query/'; then
+  report 1 "prepush --referenced-only: missing-forwarding mutant loses the oracle" "the mutant was not made: $cut_why"
 else
   pp_tier_check
   if [ -n "$pp_tier_detail" ]; then report 0 "prepush --referenced-only: missing-forwarding mutant loses the oracle";
@@ -512,11 +512,11 @@ else report 1 "prepush --referenced-only: non-cross-cutting defaults refuse run/
 # verdict guard must turn the corresponding probe red.
 for pp_control in slow guard; do
   case $pp_control in
-    slow) perl -pe 's/^    pp_slow=\(\$\{pp_full_slow.*$/    :/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh" ;;
-    guard) perl -pe 's/\[ "\$pp_verdict" = cross-cutting \]/[ 1 = 1 ]/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh" ;;
+    slow) pp_rewrite='s/^    pp_slow=\(\$\{pp_full_slow.*$/    :/' ;;
+    guard) pp_rewrite='s/\[ "\$pp_verdict" = cross-cutting \]/[ 1 = 1 ]/' ;;
   esac
-  if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
-    report 1 "prepush first tier: $pp_control mutant loses the oracle" "mutant was not made"
+  if ! cut_mutant prepush-rewrite.sh "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" perl -pe "$pp_rewrite"; then
+    report 1 "prepush first tier: $pp_control mutant loses the oracle" "the mutant was not made: $cut_why"
   else
     case $pp_control in slow) pp_tier_check; pp_control_detail=$pp_tier_detail ;; guard) pp_tier_guard_check; pp_control_detail=$pp_guard_detail ;; esac
     if [ -n "$pp_control_detail" ]; then report 0 "prepush first tier: $pp_control mutant loses the oracle";
@@ -571,9 +571,9 @@ pp_start_check
 if [ -z "$pp_start_detail" ]; then report 0 "prepush --start: wait last and DIR preserve failure, argv and foreground cap/source";
 else report 1 "prepush --start: wait last and DIR preserve failure, argv and foreground cap/source" "$pp_start_detail"; fi
 # Negative control: accepting --start but routing it through run must lose.
-perl -pe 's/^  sub=\$pp_mode$/  sub=run/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
-if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
-  report 1 "prepush --start: foreground mutant loses the detached oracle" "mutant was not made"
+if ! cut_mutant prepush-rewrite.sh "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" \
+     perl -pe 's/^  sub=\$pp_mode$/  sub=run/'; then
+  report 1 "prepush --start: foreground mutant loses the detached oracle" "the mutant was not made: $cut_why"
 else
   pp_start_check
   if [ -n "$pp_start_detail" ]; then report 0 "prepush --start: foreground mutant loses the detached oracle";
@@ -767,11 +767,11 @@ if [ -z "$pp_detail" ]; then report 0 "$pp_verdict_label"; else report 1 "$pp_ve
 # trailer and the exit status say what the prose would have: the first (ok)
 # and the fourth (incomplete, exit 3). Every other case goes red.
 pp_nc_label="negative control: reading affected's prose and exit status instead, every case but the two they also decide goes red"
-perl -0pe 's/\n    pp_verdict=.*?\n  }\n  pp_query\n/\n    pp_incomplete=\$((pp_rc \/ 3))\n    pp_cross=0\n    ! grep -q "^affected: CROSS-CUTTING:" "\$pp_dir\/affected.err" || pp_cross=1\n  }\n  pp_query\n/s' \
-  "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
-if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" || ! bash -n "$repeat_root/tools/prepush-rewrite.sh" ||
-   grep -qF 'verdict=' <(grep -v '^ *#' "$repeat_root/tools/prepush-rewrite.sh"); then
-  report 1 "$pp_nc_label" "the mutant was not made"
+if ! cut_mutant prepush-rewrite.sh "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" \
+     perl -0pe 's/\n    pp_verdict=.*?\n  }\n  pp_query\n/\n    pp_incomplete=\$((pp_rc \/ 3))\n    pp_cross=0\n    ! grep -q "^affected: CROSS-CUTTING:" "\$pp_dir\/affected.err" || pp_cross=1\n  }\n  pp_query\n/s' ||
+   { grep -v '^ *#' "$repeat_root/tools/prepush-rewrite.sh" | grep -qF 'verdict=' &&
+     cut_why="grep: prepush-rewrite.sh still reads verdict="; }; then
+  report 1 "$pp_nc_label" "the mutant was not made: $cut_why"
 else
   pp_held=
   for pp_i in "${!pp_verdict_cases[@]}"; do
@@ -847,12 +847,10 @@ done
 if [ -z "$pp_detail" ]; then report 0 "$pp_harness_label"; else report 1 "$pp_harness_label" "$pp_detail"; fi
 pp_harness_control() { # LABEL FROM TO WANT: the cases WANT alone hold under the mutant
   local label="negative control: $1" want=$4
-  FROM=$2 TO=$3 \
-    perl -0pe 'BEGIN { $n = 0 } $n += s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 1) }' \
-    "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
-  # shellcheck disable=SC2181 # perl's status, read after the redirection
-  if [ $? != 0 ] || ! bash -n "$repeat_root/tools/prepush-rewrite.sh"; then
-    report 1 "$label" "the mutant was not made"
+  if ! FROM=$2 TO=$3 cut_mutant prepush-rewrite.sh "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" \
+       perl -0pe 'BEGIN { $n = 0 } $n += s/\Q$ENV{FROM}\E/$ENV{TO}/g;
+         END { if ($n != 1) { print STDERR "$n places hold the text to rewrite, want 1\n"; $? = 1 } }'; then
+    report 1 "$label" "the mutant was not made: $cut_why"
     return
   fi
   pp_held=

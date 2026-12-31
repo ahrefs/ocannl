@@ -519,26 +519,14 @@ eq_dst_root=$repeat_root
 # eq_made is 1 iff at least one file is listed and every copy was rewritten;
 # otherwise eq_why names the step that failed, its file and its exit status.
 eq_mutate() { # PERL-0-PROGRAM
-  local rel src dst step rc
+  local rel dst rc said
   eq_made=0 eq_why=
   [ "${#eq_files[@]}" -ge 1 ] || { eq_why="file list: empty"; return 0; }
   for rel in "${eq_files[@]}"; do
-    src=$eq_src_root/$rel dst=$eq_dst_root/$rel rc=0
-    { step=source; [ -r "$src" ]; } &&
-      { step=mkdir; mkdir -p "$(dirname "$dst")"; } &&
-      { step=perl; perl -0pe "$1" "$src" >"$dst"; } || rc=$?
-    [ "$rc" = 0 ] || { eq_why="$step: $rel (exit $rc)"; return 0; }
-    cmp -s "$src" "$dst" || rc=$?
-    case $rc in
-      1) ;;
-      0) eq_why="cmp: $rel was not rewritten (exit 0)"; return 0 ;;
-      *) eq_why="cmp: $rel (exit $rc)"; return 0 ;;
-    esac
-  done
-  for rel in "${eq_files[@]}"; do
-    rc=0
-    bash -n "$eq_dst_root/$rel" || rc=$?
-    [ "$rc" = 0 ] || { eq_why="bash -n: $rel (exit $rc)"; return 0; }
+    dst=$eq_dst_root/$rel rc=0
+    said=$(mkdir -p "$(dirname "$dst")" 2>&1) || rc=$?
+    [ "$rc" = 0 ] || { eq_why="mkdir: $rel (exit $rc): $said"; return 0; }
+    cut_mutant "$rel" "$eq_src_root/$rel" "$dst" perl -0pe "$1" || { eq_why=$cut_why; return 0; }
   done
   eq_made=1
 }
@@ -693,8 +681,9 @@ eq_why_root=$TMP/eq-why
 mkdir -p "$eq_why_root/src/tools" "$eq_why_root/src/blocked" "$eq_why_root/dst"
 printf 'echo a\n' >"$eq_why_root/src/tools/a.sh"
 printf 'echo a\n' >"$eq_why_root/src/blocked/a.sh"
+printf 'echo a' >"$eq_why_root/src/tools/open.sh" # no final newline
 : >"$eq_why_root/dst/blocked" # a file where mkdir needs a directory
-eq_why_check() { # WANT PERL-0-PROGRAM [FILE...]: eq_mutate fails, and eq_why is WANT
+eq_why_check() { # WANT PERL-0-PROGRAM [FILE...]: eq_mutate fails, and eq_why matches the pattern WANT
   local want=$1 program=$2 got label="control: a failed eq_mutate says '$1'"
   shift 2
   got=$(
@@ -702,18 +691,20 @@ eq_why_check() { # WANT PERL-0-PROGRAM [FILE...]: eq_mutate fails, and eq_why is
     eq_files=(${1+"$@"})
     # No file makes cmp itself fail once perl has written both of them.
     if [ "$want" = "cmp: tools/a.sh (exit 2)" ]; then cmp() { return 2; }; fi
-    eq_mutate "$program" 2>/dev/null
+    eq_mutate "$program"
     printf '%s:%s' "$eq_made" "$eq_why"
   )
-  if [ "$got" = "0:$want" ]; then report 0 "$label"; else report 1 "$label" "made:why is $got"; fi
+  # shellcheck disable=SC2053 # WANT is a pattern: what mkdir and bash say differs by version
+  if [[ $got == "0:"$want ]]; then report 0 "$label"; else report 1 "$label" "made:why is $got"; fi
 }
 eq_why_check "file list: empty" 's/echo/printf/'
-eq_why_check "source: tools/absent.sh (exit 1)" 's/echo/printf/' tools/a.sh tools/absent.sh
-eq_why_check "mkdir: blocked/a.sh (exit 1)" 's/echo/printf/' blocked/a.sh
-eq_why_check "perl: tools/a.sh (exit 3)" 'exit 3' tools/a.sh
+eq_why_check "source: tools/absent.sh (not readable)" 's/echo/printf/' tools/a.sh tools/absent.sh
+eq_why_check "mkdir: blocked/a.sh (exit 1): mkdir: *" 's/echo/printf/' blocked/a.sh
+eq_why_check "perl: tools/a.sh (exit 3): broken" 'print STDERR "broken\n"; exit 3' tools/a.sh
 eq_why_check "cmp: tools/a.sh was not rewritten (exit 0)" 's/absent//' tools/a.sh
+eq_why_check "cmp: tools/open.sh was not rewritten (exit 0)" '$_ .= "\n"' tools/open.sh
 eq_why_check "cmp: tools/a.sh (exit 2)" 's/echo/printf/' tools/a.sh
-eq_why_check "bash -n: tools/a.sh (exit 2)" 's/echo/if (/' tools/a.sh
+eq_why_check "bash -n: tools/a.sh (exit 2): *a.sh*" 's/echo/if (/' tools/a.sh
 }
 harness_leg_run '95: value options spaced or with =; the slot kinds refused by every launcher #options' leg_95
 
@@ -850,21 +841,13 @@ for probe in "${lo_probes[@]}" "run: -j is dune's option|run -j 4 build @cheap" 
 done
 if [ -z "$lo_all" ]; then report 0 "$lo_label"; else report 1 "$lo_label" "$lo_all"; fi
 
-# The mutants replace the fixture's copies (bisect's parser is bisect-steps.sh)
-# and are put back after each set; each must rewrite what it names.
-fq_mutate() { # PERL-0-PROGRAM: sets fq_made to 1 iff it rewrote test-run.sh
-  local f
-  for f in test-run.sh bisect-steps.sh; do
-    perl -0pe "$1" "${SRC%/*}/$f" >"$repeat_root/tools/$f"
-  done
-  fq_made=0
-  ! cmp -s "$SRC" "$repeat_root/tools/test-run.sh" &&
-    bash -n "$repeat_root/tools/test-run.sh" && bash -n "$repeat_root/tools/bisect-steps.sh" && fq_made=1
+# The mutants replace the fixture's copy of test-run.sh, put back after each set.
+fq_mutate() { # PERL-0-PROGRAM: 1 with $cut_why where test-run.sh's mutant was not made
+  cut_mutant test-run.sh "$SRC" "$repeat_root/tools/test-run.sh" perl -0pe "$1"
 }
-fq_restore() { cp "$SRC" "${SRC%/*}/bisect-steps.sh" "$repeat_root/tools/"; }
-fq_mutate 's/(opt_flag\(\) \{[^\n]*\n)  case \$1 in --\*=\*\) die [^\n]*\n/$1  :\n/'
-if [ "$fq_made" != 1 ]; then
-  report 1 "$fl_nc_label" "the mutant was not made"
+fq_restore() { cp "$SRC" "$repeat_root/tools/"; }
+if ! fq_mutate 's/(opt_flag\(\) \{[^\n]*\n)  case \$1 in --\*=\*\) die [^\n]*\n/$1  :\n/'; then
+  report 1 "$fl_nc_label" "the mutant was not made: $cut_why"
 else
   fl_survivors=
   for probe in "${fl_probes[@]}"; do
@@ -874,9 +857,8 @@ else
   if [ -z "$fl_survivors" ]; then report 0 "$fl_nc_label"; else report 1 "$fl_nc_label" "held under the mutant:$fl_survivors"; fi
 fi
 fq_restore
-fq_mutate 's/(take_run_ref\(\) \{[^\n]*\n  case \$2 in\n)    -\*\) die/$1    --cut-option-arm) die/'
-if [ "$fq_made" != 1 ]; then
-  report 1 "$qr_nc_label" "the mutant was not made"
+if ! fq_mutate 's/(take_run_ref\(\) \{[^\n]*\n  case \$2 in\n)    -\*\) die/$1    --cut-option-arm) die/'; then
+  report 1 "$qr_nc_label" "the mutant was not made: $cut_why"
 else
   qr_survivors=
   for probe in "${qr_probes[@]}"; do
@@ -886,9 +868,8 @@ else
   if [ -z "$qr_survivors" ]; then report 0 "$qr_nc_label"; else report 1 "$qr_nc_label" "held under the mutant:$qr_survivors"; fi
 fi
 fq_restore
-fq_mutate 's/\n        -\*\)\n          case \$sub in\n            fresh\) form=/\n        --cut-unknown-arm)\n          case \$sub in\n            fresh) form=/'
-if [ "$fq_made" != 1 ]; then
-  report 1 "$lo_nc_label" "the mutant was not made"
+if ! fq_mutate 's/\n        -\*\)\n          case \$sub in\n            fresh\) form=/\n        --cut-unknown-arm)\n          case \$sub in\n            fresh) form=/'; then
+  report 1 "$lo_nc_label" "the mutant was not made: $cut_why"
 else
   lo_survivors=
   for probe in "${lo_probes[@]}"; do
@@ -1019,10 +1000,9 @@ for args in "fresh @x/runtest-a" "repeat --direct 2 @x/runtest-a"; do
 done
 if [ -z "$la_ok_all" ]; then report 0 "$la_ok_label"; else report 1 "$la_ok_label" "$la_ok_all"; fi
 
-perl -0pe 's/\n    \@\*\) die "\$sub: \$1 is an alias/\n    --cut-alias-arm) die "\$sub: \$1 is an alias/' \
-  "$SRC" >"$repeat_root/tools/test-run.sh"
-if cmp -s "$SRC" "$repeat_root/tools/test-run.sh" || ! bash -n "$repeat_root/tools/test-run.sh"; then
-  report 1 "$la_nc_label" "the mutant was not made"
+if ! cut_mutant test-run.sh "$SRC" "$repeat_root/tools/test-run.sh" \
+     perl -0pe 's/\n    \@\*\) die "\$sub: \$1 is an alias/\n    --cut-alias-arm) die "\$sub: \$1 is an alias/'; then
+  report 1 "$la_nc_label" "the mutant was not made: $cut_why"
 else
   la_survivors=
   for probe in "${la_probes[@]}"; do

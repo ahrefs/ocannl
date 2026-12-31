@@ -509,6 +509,19 @@ SHIM
     if has "plan: tests tier unreadable: $step, so non-Linux cannot verify whether a shell source changed"; then
       report 0 "Darwin merge plan names the failed step and its status ($failure)"
     else report 1 "Darwin merge plan names the failed step and its status ($failure)" "$(cat "$TMP/out")"; fi
+    if [ "$failure" = decoder ]; then
+      # The helper exits before it reads the head side, so each side fails in a run of its own.
+      local side parent=1
+      for side in base head; do
+        FAIL_DIFF_ARGS=$diff_args FAIL_DIFF_FROM=$diff_from FAIL_DIFF_TO=$(git -C "$R" rev-parse "HEAD^$parent") \
+          FAKE_RENAME_NAMED=$TMP/ls-ren-named run "$diff_bin:$linux_bin" --plan-merge
+        if has "merge-build-check-linux-scripts.pl: could not read the paths the $side side changed (git diff exit 2)" &&
+           has "$step"; then
+          report 0 "the quoted-path helper names the $side side and git's exit status"
+        else report 1 "the quoted-path helper names the $side side and git's exit status" "exit $rc; $(cat "$TMP/out")"; fi
+        parent=2
+      done
+    fi
   done
 
   # Two sides with unrelated histories: git itself finds no merge base and exits 1. The
