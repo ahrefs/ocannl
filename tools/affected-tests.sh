@@ -11,6 +11,8 @@
 #   ... [--why ALIAS|all]... (with any of the forms above)
 #   ... --harnesses (with any of the forms above, without alias selection or
 #   explanation options: the harness commands, below, without asking dune)
+#   tools/test-run.sh affected --harnesses --each --files PATH... [--files PATH...]...
+#   (one answer per --files, from one reading of the harnesses, below)
 #   tools/test-run.sh affected --harness-census [MEMBER] (alone: what each
 #   harness reaches, and through which token, below)
 #
@@ -707,6 +709,14 @@
 #   compile) that a harness reaches is mapped to those legs, not UNMAPPED.
 #   A changed script no harness reaches is named on stderr.
 #
+# Several questions at once (gh-ocannl-3283): with `--harnesses --each`, each
+# `--files` starts a path set of its own, and every line of the Nth set's
+# answer, on stdout and stderr, is led by `N` and a tab, N counted from 1. The
+# rest of the line is what `--harnesses --files` prints for that set alone. A
+# refusal is the whole call's: exit 2, no set answered. `--each` takes only
+# `--files` sets, no revision, and a path spelled `--files` is written
+# `./--files` there.
+#
 # Hand-run shell scripts (gh-ocannl-2413): the harness reader checks every
 # visible regular *.sh file for a single marker. The line consists of a
 # comment introducer, one space and `harness: none -- REASON` in the
@@ -824,13 +834,14 @@ fi
 
 CDPATH= cd -P "$script_dir/.." || die "cannot cd to the repository root"
 
-usage="usage: affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all]... [--harnesses] --since BASE [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all]... [--harnesses] REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harness-census [MEMBER]"
+usage="usage: affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all]... [--harnesses] --since BASE [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all]... [--harnesses] REV | REV..REV | REV...REV [-- PATHSPEC...] | affected [--referenced-only] [--gpu-gated] [--targets-out FILE [--regular-only]] [--why ALIAS|all]... [--harnesses] --files PATH... | affected --harnesses --each --files PATH... [--files PATH...]... | affected --harness-census [MEMBER]"
 # Link-only aliases (see the Perl below) are printed last, and named on stderr;
 # --referenced-only leaves them off stdout.
 referenced_only=0
 for_prepush=0
 gpu_gated=0
 harnesses=0
+each=0
 census=0 census_member=
 targets_out=
 regular_only=0
@@ -863,6 +874,8 @@ while [ $# -gt 0 ]; do
     --regular-only=*) die "--regular-only is a flag and takes no value: $1 ($usage)" ;;
     --harnesses) harnesses=1; shift ;;
     --harnesses=*) die "--harnesses is a flag and takes no value: $1 ($usage)" ;;
+    --each) each=1; shift ;;
+    --each=*) die "--each is a flag and takes no value: $1 ($usage)" ;;
     # Its MEMBER is the next word, unless that is an option.
     --harness-census)
       census=1; shift
@@ -881,6 +894,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 set -- ${args[@]+"${args[@]}"}
+[ "$each" = 0 ] || { [ "$harnesses" = 1 ] && [ "${1:-}" = --files ]; } ||
+  die "--each answers --harnesses for --files sets only ($usage)"
 [ "$regular_only" = 0 ] || [ -n "$targets_out" ] || die "--regular-only requires --targets-out ($usage)"
 # The census reads every member's text, never a change, and prints no alias.
 if [ "$census" = 1 ]; then
@@ -1002,7 +1017,7 @@ if [ "${1:-}" = --files ]; then
   shift
   [ $# -ge 1 ] || die "--files needs at least one path ($usage)"
   mode=files
-  paths=("$@")
+  if [ "$each" = 0 ]; then paths=("$@"); fi
 else
   while [ $# -gt 0 ]; do
     case $1 in
@@ -1021,12 +1036,31 @@ else
   [ ${#revs[@]} -le 1 ] || die "one revision argument at most, got ${#revs[@]} ($usage)"
 fi
 
+# The questions of this call: each a directory of $tmp holding `changed`, and
+# after the reading the harness-* answers. All but `--each` ask one, $tmp itself.
+asks=(.)
+if [ "$each" = 1 ]; then
+  n=0
+  for p in --files "$@"; do
+    if [ "$p" = --files ]; then
+      n=$((n + 1))
+      asks[n - 1]=ask$n
+      mkdir "$tmp/ask$n" && : >"$tmp/ask$n/changed" || die "cannot create $tmp/ask$n"
+    else printf '%s\n' "${p#./}" >>"$tmp/ask$n/changed"; fi
+  done
+  for ask in "${asks[@]}"; do
+    [ -s "$tmp/$ask/changed" ] || die "each --files needs at least one path ($usage)"
+  done
+fi
+
 in_git=0
 if [ -z "$reader_kind" ]; then
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 && in_git=1
 fi
 if [ "$mode" = census ] || [ -n "$reader_kind" ]; then
   : >"$tmp/changed"
+elif [ "$each" = 1 ]; then
+  :
 elif [ "$mode" = files ]; then
   # `./P`, as a shell glob or `find .` spells it, is P here, as git spells it.
   printf '%s\n' "${paths[@]#./}" >"$tmp/changed"
@@ -1400,7 +1434,9 @@ fi
 # The harness legs (gh-ocannl-1900; the header's boundary): their membership
 # from CI's own list, every file their text may name, and harness.pl's reading
 # of that text. Dune is not asked: `--harnesses` stops here.
-for x in harness-cmds harness-err harness-read harness-eres harness-declared; do : >"$tmp/$x"; done
+for x in harness-cmds harness-err harness-read harness-eres; do : >"$tmp/$x"; done
+printf '%s\n' "${asks[@]}" >"$tmp/asks"
+for ask in "${asks[@]}"; do : >"$tmp/$ask/harness-declared"; done
 harness_declarations() { # REV MEMBER: its declaration lines at REV (the worktree's when empty), none where it is absent
   if [ -n "$1" ]; then git show "$1:$2" 2>/dev/null; else cat -- "$2" 2>/dev/null; fi | grep '^# affected-reads: '
 }
@@ -1419,22 +1455,26 @@ $(cat "$tmp/err")"
         die "cannot list files"
     fi
     # The changed members whose declarations moved, or may have: `@declarations`.
-    while IFS= read -r m; do
-      if [ "$mode" = git ]; then
-        harness_declarations "$old_rev" "$m" >"$tmp/declared-old"
-        harness_declarations "$new_rev" "$m" >"$tmp/declared-new"
-        ! cmp -s "$tmp/declared-old" "$tmp/declared-new" || continue
-      fi
-      printf '%s\n' "$m"
-    done < <(grep -Fxf "$tmp/harness-members" "$tmp/changed" | sort -u) >"$tmp/harness-declared"
+    for ask in "${asks[@]}"; do
+      while IFS= read -r m; do
+        if [ "$mode" = git ]; then
+          harness_declarations "$old_rev" "$m" >"$tmp/declared-old"
+          harness_declarations "$new_rev" "$m" >"$tmp/declared-new"
+          ! cmp -s "$tmp/declared-old" "$tmp/declared-new" || continue
+        fi
+        printf '%s\n' "$m"
+      done < <(grep -Fxf "$tmp/harness-members" "$tmp/$ask/changed" | sort -u) >"$tmp/$ask/harness-declared"
+    done
   fi
   cat >"$tmp/harness.pl" <<'HARNESS'
 # harness.pl TMP: the harness legs the changed paths reach (the header's
-# boundary). Reads TMP/changed, TMP/files, TMP/harness-members and
-# TMP/harness-declared (the members `@declarations` is reached by); writes
-# harness-cmds (one command per line), harness-err (lines for stderr),
-# harness-read (`PATH<TAB>N` for each changed path N harnesses read) and
-# harness-eres (`ERE<TAB>HARNESS:LINE` for every declared selector).
+# boundary). Reads TMP/files, TMP/harness-members and TMP/asks, the
+# directories under TMP that hold one question each; in each of those,
+# changed and harness-declared (the members `@declarations` is reached by).
+# Writes there harness-cmds (one command per line), harness-err (lines for
+# stderr) and harness-read (`PATH<TAB>N` for each changed path N harnesses
+# read), and in TMP harness-eres (`ERE<TAB>HARNESS:LINE` for every declared
+# selector).
 use strict; use warnings;
 use Cwd ();
 my ($tmp) = @ARGV;
@@ -1447,8 +1487,6 @@ sub lines {
   close $h;
   return @l;
 }
-my %once;
-my @changed = grep { !$once{$_}++ } lines("$tmp/changed");
 my @members = lines("$tmp/harness-members");
 -f $_ or fail("tools/test-harnesses.sh --list names $_, which is not a file here") for @members;
 sub inventory {
@@ -1458,17 +1496,20 @@ sub inventory {
   close $fh or fail("cannot close $tmp/files");
   return @paths;
 }
-my %known;
-$known{$_} = 1 for inventory(), @changed, @members;
-my @known = sort keys %known;
+my @inventory = inventory();
 # The names text may know a path by: itself (holding a `/` or a `.`), its
 # basename (holding a `.`), and `X.exe` for an `X.ml`.
-my %idx;
-for my $p (@known) {
-  my $b = $p =~ s{.*/}{}r;
-  $idx{$p}{$p} = 1 if $p =~ m{[/.]};
-  $idx{$b}{$p} = 1 if $b =~ /\./;
-  $idx{"$1.exe"}{$p} = 1 if $b =~ /\A(.+)\.ml\z/;
+my (@known, %idx);
+sub know {   # the paths text may name: this tree's, and the changed ones, gone or not
+  my %known = map { $_ => 1 } @inventory, @members, @_;
+  @known = sort keys %known;
+  %idx = ();
+  for my $p (@known) {
+    my $b = $p =~ s{.*/}{}r;
+    $idx{$p}{$p} = 1 if $p =~ m{[/.]};
+    $idx{$b}{$p} = 1 if $b =~ /\./;
+    $idx{"$1.exe"}{$p} = 1 if $b =~ /\A(.+)\.ml\z/;
+  }
 }
 sub is_script { $_[0] =~ /\.(?:sh|py)\z/ }
 sub dir_of { $_[0] =~ m{\A(.*)/} ? $1 : "" }
@@ -3643,7 +3684,8 @@ if (($ARGV[1] // "") eq "reader-dump") {
   exit 0;
 }
 my %reach;
-for my $h (@members) {
+sub reach_of {   # harness H -> {PATH => its step}
+  my ($h) = @_;
   my %par = ($h => undef);
   my @prog = ($h);
   expand_loads(\@prog, \%par);
@@ -3670,7 +3712,7 @@ for my $h (@members) {
       for my $l (sort keys %$ld) { next if exists $par{$l}; $par{$l} = [$named[$i], "loads", @{$ld->{$l}}]; push @named, $l; $n_changed = 1 }
     }
   }
-  $reach{$h} = \%par;
+  return \%par;
 }
 sub chain {   # how harness H reached P, read from its steps
   my ($h, $p) = @_;
@@ -3682,8 +3724,9 @@ sub chain {   # how harness H reached P, read from its steps
 # The declarations, from each harness's header (lines 2.. up to the first not
 # led by `#`, as `--help` prints it); an `affected-reads` line anywhere else,
 # or of any other shape, is refused.
-my (%decl, @eres, @err);
-for my $h (@members) {
+my (%decl, @eres, @warned);
+sub read_declarations {
+  my ($h) = @_;
   my @l = split /\n/, raw($h);
   my $header = 1;
   for my $i (0 .. $#l) {
@@ -3704,7 +3747,7 @@ for my $h (@members) {
         or fail("$where: '$g' is not a repository path glob (letters, digits, `_.-*`, `/` between parts, no `.` or `..` part)");
       my $re = join "[^/]*", map { quotemeta } split /\*/, $g, -1;
       push @re, qr/\A$re\z/;
-      push @err, "affected: warning: $where: $g matches no file here" unless grep { $_ =~ $re[-1] } @known;
+      push @warned, "affected: warning: $where: $g matches no file here" unless grep { $_ =~ $re[-1] } @known;
     }
     push @{$decl{$h}}, { re => \@re, all => $all, globs => [split / /, $globs], ere => $ere, line => $i + 1 };
     push @eres, "$ere\t$where" if defined $ere;
@@ -3714,7 +3757,8 @@ for my $h (@members) {
 my %hand_run;
 my $marker = "harness:";
 my $sentinel = qr/#[ \t]*harness[ \t]*:/;
-for my $p (grep { /\.sh\z/ && -f } @known) {
+sub read_marker {
+  my ($p) = @_;
   my @lines = split /\r?\n/, raw($p);
   my $in_header = 1;
   for my $i (0 .. $#lines) {
@@ -3734,7 +3778,8 @@ for my $p (grep { /\.sh\z/ && -f } @known) {
     $hand_run{$p} = $where;
   }
 }
-for my $p (sort keys %hand_run) {
+sub check_marker_reach {
+  my ($p) = @_;
   for my $h (@members) {
     next unless exists $reach{$h}{$p} || grep {
       my $d = $_; grep { $p =~ $_ } @{$d->{re}}
@@ -3783,7 +3828,7 @@ sub read_dune_markers {
   my $items = eval { parse_dune($s, $file) } or fail($@ =~ s/\n$//r);
   check_dune_markers($file, $dir, $items, $by_base, $seen, $in_deps);
 }
-if (%hand_run) {
+sub check_marker_rules {
   my %by_base = map { (s{.*/}{}r) => $_ } sort keys %hand_run;
   my %seen;
   for my $file (grep { m{(?:^|/)dune\z} && -f } @known) {
@@ -3791,51 +3836,79 @@ if (%hand_run) {
   }
 }
 
-my (%whole, %some);
-open my $rd, ">", "$tmp/harness-read" or fail("cannot write $tmp/harness-read");
-my @declared = lines("$tmp/harness-declared");
-my $moved = "\0";   # stands for @declared below, and is no path
-for my $p (@changed, @declared ? $moved : ()) {
-  my @hits;
-  for my $h (@members) {
-    # What the text reaches is every leg's; a declaration only adds the legs
-    # it names for a path the text does not reach.
-    my @d = grep { my $d = $_; $p eq $moved ? $d->{all} : grep { $p =~ $_ } @{$d->{re}} } @{$decl{$h} // []};
-    if (exists $reach{$h}{$p}) {
-      $whole{$h} = 1;
-      push @hits, "$h (every leg: " . chain($h, $p) . ")";
-    } elsif (@d) {
-      my $at = "its affected-reads line" . (@d > 1 ? "s " : " ") . join(", ", map { $_->{line} } @d);
-      if (grep { !defined $_->{ere} } @d) { $whole{$h} = 1; push @hits, "$h (every leg: $at)" }
-      else {
-        my %e = map { $_->{ere} => 1 } @d;
-        $some{$h}{$_} = 1 for keys %e;
-        push @hits, "$h (legs " . join(" ", map { "'$_'" } sort keys %e) . ": $at)";
+# Everything above that the known paths decide, read again for these ones. The
+# parsed text (%raw, %sh_parsed and the like) is each file's own, and is kept.
+sub read_members {
+  know(@_);
+  %names = %loads = %decl = %hand_run = ();
+  @eres = @warned = ();
+  %reach = map { $_ => reach_of($_) } @members;
+  read_declarations($_) for @members;
+  read_marker($_) for grep { /\.sh\z/ && -f } @known;
+  check_marker_reach($_) for sort keys %hand_run;
+  check_marker_rules() if %hand_run;
+}
+sub answer {   # the question in DIR, about the paths CHANGED
+  my ($dir, @changed) = @_;
+  my @err = @warned;
+  my (%whole, %some);
+  open my $rd, ">", "$dir/harness-read" or fail("cannot write $dir/harness-read");
+  my @declared = lines("$dir/harness-declared");
+  my $moved = "\0";   # stands for @declared below, and is no path
+  for my $p (@changed, @declared ? $moved : ()) {
+    my @hits;
+    for my $h (@members) {
+      # What the text reaches is every leg's; a declaration only adds the legs
+      # it names for a path the text does not reach.
+      my @d = grep { my $d = $_; $p eq $moved ? $d->{all} : grep { $p =~ $_ } @{$d->{re}} } @{$decl{$h} // []};
+      if (exists $reach{$h}{$p}) {
+        $whole{$h} = 1;
+        push @hits, "$h (every leg: " . chain($h, $p) . ")";
+      } elsif (@d) {
+        my $at = "its affected-reads line" . (@d > 1 ? "s " : " ") . join(", ", map { $_->{line} } @d);
+        if (grep { !defined $_->{ere} } @d) { $whole{$h} = 1; push @hits, "$h (every leg: $at)" }
+        else {
+          my %e = map { $_->{ere} => 1 } @d;
+          $some{$h}{$_} = 1 for keys %e;
+          push @hits, "$h (legs " . join(" ", map { "'$_'" } sort keys %e) . ": $at)";
+        }
       }
     }
+    if (@hits) {
+      print $rd "$p\t" . scalar(@hits) . "\n" unless $p eq $moved;
+      my $of = $p eq $moved ? "\@declarations of " . join(" ", @declared) : $p;
+      push @err, "affected: $of: read by " . scalar(@hits) . " harness(es): " . join("; ", @hits);
+    } elsif ($hand_run{$p}) {
+      push @err, "affected: $p: verified hand-run harness marker";
+    } elsif (is_script($p)) {
+      push @err, "affected: $p: no harness reads it (no member of tools/test-harnesses.sh --list names it, loads it,"
+        . " runs a script loading it, or declares it)";
+    }
   }
-  if (@hits) {
-    print $rd "$p\t" . scalar(@hits) . "\n" unless $p eq $moved;
-    my $of = $p eq $moved ? "\@declarations of " . join(" ", @declared) : $p;
-    push @err, "affected: $of: read by " . scalar(@hits) . " harness(es): " . join("; ", @hits);
-  } elsif ($hand_run{$p}) {
-    push @err, "affected: $p: verified hand-run harness marker";
-  } elsif (is_script($p)) {
-    push @err, "affected: $p: no harness reads it (no member of tools/test-harnesses.sh --list names it, loads it,"
-      . " runs a script loading it, or declares it)";
+  close $rd;
+  open my $cm, ">", "$dir/harness-cmds" or fail("cannot write $dir/harness-cmds");
+  for my $h (sort grep { $whole{$_} || $some{$_} } @members) {
+    if ($whole{$h}) { print $cm "$h\n"; next }
+    my @e = sort keys %{$some{$h}};
+    printf $cm "%s --only '%s'\n", $h, @e == 1 ? $e[0] : join("|", map { "($_)" } @e);
   }
+  close $cm;
+  open my $er, ">", "$dir/harness-err" or fail("cannot write $dir/harness-err");
+  print $er "$_\n" for @err;
+  close $er;
 }
-close $rd;
-open my $cm, ">", "$tmp/harness-cmds" or fail("cannot write $tmp/harness-cmds");
-for my $h (sort grep { $whole{$_} || $some{$_} } @members) {
-  if ($whole{$h}) { print $cm "$h\n"; next }
-  my @e = sort keys %{$some{$h}};
-  printf $cm "%s --only '%s'\n", $h, @e == 1 ? $e[0] : join("|", map { "($_)" } @e);
+my %listed = map { $_ => 1 } @inventory, @members;
+my $read;   # the unlisted paths the members were last read with
+for my $dir (map { "$tmp/$_" } lines("$tmp/asks")) {
+  my %once;
+  my @changed = grep { !$once{$_}++ } lines("$dir/changed");
+  my $unlisted = join "\n", sort grep { !$listed{$_} } @changed;
+  if (!defined $read || $read ne $unlisted) {
+    read_members(@changed);
+    $read = $unlisted;
+  }
+  answer($dir, @changed);
 }
-close $cm;
-open my $er, ">", "$tmp/harness-err" or fail("cannot write $tmp/harness-err");
-print $er "$_\n" for @err;
-close $er;
 open my $ee, ">", "$tmp/harness-eres" or fail("cannot write $tmp/harness-eres");
 print $ee "$_\n" for @eres;
 close $ee;
@@ -3886,10 +3959,15 @@ if [ "$census" = 1 ]; then
   exit 0
 fi
 if [ "$harnesses" = 1 ]; then
-  cat "$tmp/harness-err" >&2
-  cat "$tmp/harness-cmds"
-  printf 'affected: %d harness command(s) from %d changed path(s)\n' \
-    "$(wc -l <"$tmp/harness-cmds" | tr -d ' ')" "$(sort -u "$tmp/changed" | sed '/^$/d' | wc -l | tr -d ' ')" >&2
+  for ask in "${asks[@]}"; do
+    lead=
+    [ "$each" = 0 ] || lead=${ask#ask}$'\t'
+    sed "s/^/$lead/" "$tmp/$ask/harness-err" >&2
+    sed "s/^/$lead/" "$tmp/$ask/harness-cmds"
+    printf '%saffected: %d harness command(s) from %d changed path(s)\n' "$lead" \
+      "$(wc -l <"$tmp/$ask/harness-cmds" | tr -d ' ')" \
+      "$(sort -u "$tmp/$ask/changed" | sed '/^$/d' | wc -l | tr -d ' ')" >&2
+  done
   exit 0
 fi
 command -v dune >/dev/null 2>&1 || . tools/opam-env.sh

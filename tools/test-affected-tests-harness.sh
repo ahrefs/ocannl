@@ -816,6 +816,55 @@ if harness_leg 'harness census'; then
   herr 'saying it reads none' '--harness-census reads no change'
 fi
 
+if harness_leg 'harness questions asked together'; then
+  # gh-ocannl-3283. One set names a path the tree lacks that test-b.sh's
+  # `./gen.exe` then names too, and one a path that quiets a warning, so an
+  # answer read with another set's paths would differ.
+  { head -n 2 "$TMP/test-c.sh.orig"; printf '%s\n' "$mark data/*.none --only '^1:'"; tail -n +3 "$TMP/test-c.sh.orig"; } >"$hrepo/tools/test-c.sh"
+  : >"$TMP/each-out"
+  : >"$TMP/each-err"
+  n=0 sets=()
+  for set in tools/gen.ml other/gen.ml 'data/one.tbl data/two.tbl' data/gone.none 'tools/sub.sh tools/helper.py' \
+    data/x.txt ./tools/test-c.sh tools/other.sh other/gen.ml; do
+    n=$((n + 1))
+    # shellcheck disable=SC2086
+    haffected --harnesses --files $set
+    # shellcheck disable=SC2206
+    sets+=(--files $set)
+    [ "$rc" = 0 ] || report 1 "asked alone: $set" "exit $rc; $(tr '\n' '|' <"$err")"
+    sed "s/^/$n"$'\t'/ "$out" >>"$TMP/each-out"
+    sed "s/^/$n"$'\t'/ "$err" >>"$TMP/each-err"
+  done
+  haffected --harnesses --each "${sets[@]}"
+  if [ "$rc" = 0 ] && [ -s "$TMP/each-out" ] && cmp -s "$TMP/each-out" "$out" && cmp -s "$TMP/each-err" "$err" &&
+    [ ! -e "$TMP/dune-called" ]; then
+    report 0 '--each answers every set as it is answered alone, stderr included'
+  else
+    report 1 '--each answers every set as it is answered alone, stderr included' \
+      "exit $rc; $(diff "$TMP/each-out" "$out") $(diff "$TMP/each-err" "$err")"
+  fi
+  hc_restore
+  haffected --harnesses --each --files data/one.tbl
+  hexpect 'a single set is numbered too' 0 $'1\t'"tools/test-c.sh --only '^(1|3):'"
+  hcontrol 'reading the members again is what lets a set name a path the tree lacks' \
+    'if (!defined $read || $read ne $unlisted) {' 'if (!defined $read) {' \
+    --harnesses --each --files tools/gen.ml --files other/gen.ml -- $'1\ttools/test-b.sh' $'2\ttools/test-b.sh'
+  hcontrol 'and dropping what the text named before is part of that' \
+    '%names = %loads = %decl' '%loads = %decl' \
+    --harnesses --each --files tools/gen.ml --files other/gen.ml -- $'1\ttools/test-b.sh' $'2\ttools/test-b.sh'
+  only_files='--each answers --harnesses for --files sets only'
+  no_path='each --files needs at least one path'
+  for form in "--each --files data/x.txt|$only_files" "--harnesses --each HEAD|$only_files" \
+    "--harnesses --each --since HEAD|$only_files" "--harnesses --each --files --files data/x.txt|$no_path" \
+    "--harnesses --each --files data/x.txt --files|$no_path"; do
+    IFS='|' read -r opts why <<<"$form"
+    # shellcheck disable=SC2086
+    haffected $opts
+    hexpect "refused: $opts" 2
+    herr "saying why: $opts" "$why"
+  done
+fi
+
 if harness_leg 'harness negative controls'; then
   hcontrol 'a declaration is what reaches a path its harness code does not name' \
     '    } elsif (@d) {' '    } elsif (0) {' --harnesses --files data/one.tbl -- "tools/test-c.sh --only '^(1|3):'"
@@ -966,9 +1015,11 @@ if harness_leg 'isolated test addition'; then
   compiler=arrayjit
   git -C "$root" ls-files 'test/**/dune' "$compiler/test/dune" >"$TMP/suite-dunes" || exit 2
   n=0 addition=isolated_2231
+  while IFS= read -r stanza; do rask "$stanza" "${stanza%/dune}/$addition.ml"; done <"$TMP/suite-dunes"
+  rask_all
   while IFS= read -r stanza; do
     suite=${stanza%/dune}
-    raffected --files "$stanza" "$suite/$addition.ml"
+    ranswer "$stanza" "$suite/$addition.ml"
     # Independent expectations for intentional source/fixture inputs. These
     # are judgment exceptions, not a copy of the reader's computed reach;
     # a newly added suite defaults to no harnesses.

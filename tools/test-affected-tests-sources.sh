@@ -32,8 +32,10 @@ if harness_leg 'source-only reach'; then
     'benchmarks/test_orchestrate .py'; do
     printf '%s\n' "${src% *}${src#* }"
   done >>"$TMP/source-only"
+  while IFS= read -r path; do rask "$path"; done <"$TMP/source-only"
+  rask_all
   while IFS= read -r path; do
-    raffected --files "$path"
+    ranswer "$path"
     case $path in
       benchmarks/*.py) printf '%s\n' "tools/test-merge-build-check-compile.sh --only '#compile-output'" >"$TMP/want" ;;
       *) : >"$TMP/want" ;;
