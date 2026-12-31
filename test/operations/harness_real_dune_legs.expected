@@ -54,19 +54,27 @@ tools/test-row-solver-diff.sh
 tools/test-row-trace-compact.sh
 tools/test-switch-floors.sh
 tools/test-test-harnesses.sh
+tools/test-test-run-actions.sh	80b: a manual dune beside a managed run keeps its live trace #digest
+tools/test-test-run-actions.sh	80c: elapsed and the executed-action inventory distinguish reused tests #digest
+tools/test-test-run-actions.sh	92b: a real build failure is BUILD FAILED, not a failed test #digest
+tools/test-test-run-aliases.sh	107: capped single-test builds retain stderr before timeout #options
+tools/test-test-run-aliases.sh	120: backend-disabled aliases skip without voiding a mixed batch #options
+tools/test-test-run-aliases.sh	89: an alias dune does not know is refused before the slot #options
 tools/test-test-run-bisect.sh	121: bisect rejects backend-disabled targets #bisect
 tools/test-test-run-bisect.sh	79: credentials never reach dune #credentials
+tools/test-test-run-cancel.sh
 tools/test-test-run-devices.sh
 tools/test-test-run-digest.sh	36d: a real quiet run keeps a failing claim with its action beside passing stderr #digest
-tools/test-test-run-digest.sh	80b: a manual dune beside a managed run keeps its live trace #digest
-tools/test-test-run-digest.sh	80c: elapsed and the executed-action inventory distinguish reused tests #digest
-tools/test-test-run-digest.sh	84: repeat --direct builds once and replays the rules #repeat
-tools/test-test-run-digest.sh	92b: a real build failure is BUILD FAILED, not a failed test #digest
 tools/test-test-run-last.sh
 tools/test-test-run-lifecycle.sh
-tools/test-test-run-options.sh	107: capped single-test builds retain stderr before timeout #options
-tools/test-test-run-options.sh	120: backend-disabled aliases skip without voiding a mixed batch #options
-tools/test-test-run-options.sh	89: an alias dune does not know is refused before the slot #options
+tools/test-test-run-options.sh
+tools/test-test-run-prepush.sh
+tools/test-test-run-queued.sh
+tools/test-test-run-repeat.sh	84: repeat --direct builds once and replays the rules #repeat
+tools/test-test-run-roots.sh
+tools/test-test-run-stop.sh
+tools/test-test-run-subject.sh
+tools/test-test-run-width.sh
 tools/test-tuner-trace-parity.sh
 tools/test-typecheck-scan-cases.sh
 tools/test-windows-leg.sh

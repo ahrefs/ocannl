@@ -897,7 +897,7 @@ if harness_leg 'isolated test addition'; then
     # are judgment exceptions, not a copy of the reader's computed reach;
     # a newly added suite defaults to no harnesses.
     case $suite in
-      test/config) printf '%s\n' tools/test-test-run-devices.sh >"$TMP/want" ;;
+      test/config) printf '%s\n' tools/test-test-run-width.sh >"$TMP/want" ;;
       arrayjit/test) printf '%s\n' tools/test-machine-verify.sh >"$TMP/want" ;;
       # A test renamed here can leave ship-pr's evidence lines naming a run that is gone.
       test/operations) printf '%s\n' "tools/test-merge-build-check-compile.sh --only '#evidence'" >"$TMP/want" ;;

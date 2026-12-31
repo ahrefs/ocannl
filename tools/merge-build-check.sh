@@ -399,8 +399,11 @@ TESTS_MAX=200
 # Over the kept uncached batches of 100 to 301 aliases on tuf-amd-linux (16 threads), a list took
 # 0.8 to 1.0 times cost / TEST_JOBS seconds on an ordinarily loaded box, and 1.6 times at load 20
 # to 60. So 3000 is about 750 s, and 1215 s at that load, beside the 480 s the format and compile
-# tiers took on a loaded box. The harness tier is not in this sum: at that load a change that also
-# reaches most harnesses can still overrun.
+# tiers took on a loaded box. The harness tier is in no limit. A tests tier at this one leaves it
+# about 570 s of the 1800 s bound on an ordinarily loaded box, which holds every scoped tier but
+# the widest: a change of tools/test-run.sh is about 580 s of harnesses and staging#3286's 33
+# members about 670 s, so one that also fills the tests tier can still overrun (gh-ocannl-3250;
+# docs/agent-notes/build-and-test.md says what sets the harness tier's length).
 TESTS_CPU_MAX=3000
 
 # read_side SIDE FROM TO sets side_names (every path the diff names, both names of a rename, one per

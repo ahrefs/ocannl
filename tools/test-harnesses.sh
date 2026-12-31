@@ -47,7 +47,7 @@
 # --jobs N runs up to N members at once (gh-ocannl-2002), started in the
 # manifest's order: a member is a program of its own with its own scratch
 # directory, and much of what the slow ones spend is fixtures waiting, not
-# computing -- the six members of tools/test-run.sh's harness, about 760 s one
+# computing -- the members of tools/test-run.sh's harness, then six and about 760 s one
 # after another on a MacBook Pro, take 165 s beside one another on two cores'
 # worth of CPU. Each member's stdout and stderr are kept separately and
 # printed in that order between its HARNESS lines once it and every member
@@ -273,11 +273,21 @@ shell tools/test-test-harnesses.sh
 shell tools/test-real-dune-registrations.sh
 shell tools/test-harness-legs-alone.sh
 shell tools/test-pin-revisions.sh
+shell tools/test-test-run-stop.sh
 shell tools/test-test-run-options.sh
+shell tools/test-test-run-aliases.sh
+shell tools/test-test-run-prepush.sh
 shell tools/test-test-run-digest.sh
+shell tools/test-test-run-actions.sh
+shell tools/test-test-run-repeat.sh
+shell tools/test-test-run-width.sh
 shell tools/test-test-run-devices.sh
+shell tools/test-test-run-cancel.sh
 shell tools/test-test-run-lifecycle.sh
 shell tools/test-test-run-last.sh
+shell tools/test-test-run-queued.sh
+shell tools/test-test-run-roots.sh
+shell tools/test-test-run-subject.sh
 shell tools/test-test-run-bisect.sh
 shell tools/test-mutation-run.sh
 shell scripts/test-setup-ocaml-env.sh
@@ -337,8 +347,10 @@ HARNESS_LIST
 # --ci-real-dune's legs: `HARNESS<TAB>ERE`, the --only selector of the legs
 # holding HARNESS's real-dune checks (each is checked to PASS, not trusted).
 real_dune_legs() {
-  printf '%s\t%s\n' tools/test-test-run-options.sh '^(89|107|120):'
-  printf '%s\t%s\n' tools/test-test-run-digest.sh '^(36d|80b|80c|84|92b):'
+  printf '%s\t%s\n' tools/test-test-run-aliases.sh '^(89|107|120):'
+  printf '%s\t%s\n' tools/test-test-run-digest.sh '^36d:'
+  printf '%s\t%s\n' tools/test-test-run-actions.sh '^(80b|80c|92b):'
+  printf '%s\t%s\n' tools/test-test-run-repeat.sh '^84:'
   printf '%s\t%s\n' tools/test-test-run-bisect.sh '^(79|121):'
   printf '%s\t%s\n' tools/test-merge-build-check-compile.sh '#compile-output|#compile-only-real'
 }

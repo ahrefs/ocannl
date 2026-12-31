@@ -10,18 +10,18 @@
 # PR. The line forms are the header of tools/test-harnesses.sh.
 
 tools/test-test-run-digest.sh	a real quiet run keeps a failing claim with its action beside passing stderr (real dune)
-tools/test-test-run-digest.sh	a manual dune running beside a managed run keeps its live trace (real dune)
-tools/test-test-run-digest.sh	finished records give elapsed seconds and distinguish executed from reused test actions (real dune)
+tools/test-test-run-actions.sh	a manual dune running beside a managed run keeps its live trace (real dune)
+tools/test-test-run-actions.sh	finished records give elapsed seconds and distinguish executed from reused test actions (real dune)
 tools/test-test-run-bisect.sh	credentials: the run's real dune trace names neither GH_TOKEN nor FOO_API_KEY, and does name the plain variable
-tools/test-test-run-options.sh	against a real dune: an unknown alias is refused, known ones run
+tools/test-test-run-aliases.sh	against a real dune: an unknown alias is refused, known ones run
 tools/test-test-run-bisect.sh	negative control: with the scrub cut out, the real trace names both credentials
-tools/test-test-run-digest.sh	repeat --direct: one build, then each test's own rules replayed as dune ran them (real dune)
-tools/test-test-run-digest.sh	negative control: with the replay cut out, dune's --force alone runs no target-producing test again (real dune)
-tools/test-test-run-digest.sh	negative control: with the replay's inherited descriptors closed, a session-escaped descendant goes unseen (real dune)
-tools/test-test-run-digest.sh	a real type error is BUILD FAILED naming the stale output; a red test alone stays FAIL (real dune)
-tools/test-test-run-options.sh	capped stderr: real-Dune plans and cap kills keep the diagnostic line
+tools/test-test-run-repeat.sh	repeat --direct: one build, then each test's own rules replayed as dune ran them (real dune)
+tools/test-test-run-repeat.sh	negative control: with the replay cut out, dune's --force alone runs no target-producing test again (real dune)
+tools/test-test-run-repeat.sh	negative control: with the replay's inherited descriptors closed, a session-escaped descendant goes unseen (real dune)
+tools/test-test-run-actions.sh	a real type error is BUILD FAILED naming the stale output; a red test alone stays FAIL (real dune)
+tools/test-test-run-aliases.sh	capped stderr: real-Dune plans and cap kills keep the diagnostic line
 # Backend-disabled target resolution and bisect phases need real Dune (gh-ocannl-2161).
-tools/test-test-run-options.sh	backend-disabled aliases are loud skips; all-disabled and typos refuse
+tools/test-test-run-aliases.sh	backend-disabled aliases are loud skips; all-disabled and typos refuse
 tools/test-test-run-bisect.sh	bisect aborts on backend-disabled targets, for passing and failing partial runs
 
 # The compile-tier output guard runs the actual Python rule through real Dune (gh-ocannl-2217).
