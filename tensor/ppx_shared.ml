@@ -1443,16 +1443,18 @@ let may_bind_module body =
    chose the DSL. Any other open leaves the heads alone, as the names it brings in are unknown here.
    A DSL opened deeper in [body] has already claimed its own heads. The qualified heads no longer
    use the [open], so it becomes an [open!], which is not reported as unused. Where [body] may
-   rebind the DSL's name, the heads go through an alias bound in front of the [open]. The alias is
-   named apart from every name that [body] mentions (an [open] inside may bring in one unseen), and
-   its ghost location tells it from a [let module] of the user's. *)
+   rebind the DSL's name, the heads go through an alias bound in front of the [open]. The alias
+   encloses the path of the [open] and [body], and is named apart from every name written in either;
+   one that an [open] inside brings in is not seen. Its ghost location tells it from a [let module]
+   of the user's. *)
 let retarget_opened_dsl open_expr decl body =
   let opened decl body = { open_expr with pexp_desc = Pexp_open (decl, body) } in
   match opened_dsl_o decl with
   | None -> opened decl body
   | Some (dsl, o) ->
       let alias =
-        Option.some_if (may_bind_module body) (make_fresh_ident body "Ocannl_opened_dsl")
+        Option.some_if (may_bind_module body)
+          (make_fresh_ident (opened decl body) "Ocannl_opened_dsl")
       in
       let o = Option.value_map alias ~default:o ~f:(fun alias -> Ldot (Lident alias, "O")) in
       let found = ref false in

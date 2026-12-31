@@ -63,6 +63,8 @@ the gradient of the same expression without NTDSL.O has the power's: true
 the gradient of the power under NTDSL.O.(TDSL.O.(...)) has the power's: true
 the gradient of the power where NTDSL is rebound to TDSL under NTDSL.O has nothing from the power: true
 the gradient of the power where the body has a module of the alias's name has nothing from the power: true
+the gradient of the sum under an open whose path has the alias's name has nothing from the sum: true
+the gradient of the sum under an open whose path has it, with no inner DSL, has nothing from the sum: true
 the gradient of the power where a module without O replaces NTDSL has nothing from the power: true
 the gradient of the power where NTDSL is unpacked under NTDSL.O has nothing from the power: true
 the gradient of the einsum where an open rebinds NTDSL has nothing from the einsum: true

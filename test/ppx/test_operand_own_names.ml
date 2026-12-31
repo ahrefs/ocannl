@@ -247,6 +247,39 @@ let%op power_alias_rebound x =
        ignore Ocannl_opened_dsl.O.relu;
        x **. 2.0)
 
+(* The path of the [open] itself may name a module as the alias is named. Captured by the alias, the
+   [open] would mean the inner [NTDSL], or no module at all. *)
+module Path_with_inner_dsl = struct
+  module Ocannl_opened_dsl = struct
+    module NTDSL = struct
+      include NTDSL
+      module NTDSL = TDSL
+    end
+  end
+
+  let%op power x =
+    x
+    *. Ocannl_opened_dsl.NTDSL.O.(
+         let module E = struct
+           let p = 2.0
+         end in
+         x + (x **. E.p))
+end
+
+module Path_without_inner_dsl = struct
+  module Ocannl_opened_dsl = struct
+    module NTDSL = NTDSL
+  end
+
+  let%op power x =
+    x
+    *. Ocannl_opened_dsl.NTDSL.O.(
+         let module E = struct
+           let p = 2.0
+         end in
+         x + (x **. E.p))
+end
+
 let%op power_dsl_replaced x =
   x
   *. NTDSL.O.(
@@ -461,6 +494,10 @@ let () =
     power_dsl_rebound cut;
   slope_is "the power where the body has a module of the alias's name has nothing from the power"
     power_alias_rebound cut;
+  slope_is "the sum under an open whose path has the alias's name has nothing from the sum"
+    Path_with_inner_dsl.power [| 12.; 2. |];
+  slope_is "the sum under an open whose path has it, with no inner DSL, has nothing from the sum"
+    Path_without_inner_dsl.power [| 12.; 2. |];
   slope_is "the power where a module without O replaces NTDSL has nothing from the power"
     power_dsl_replaced [| 9.; 0. |];
   slope_is "the power where NTDSL is unpacked under NTDSL.O has nothing from the power"
