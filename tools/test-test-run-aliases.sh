@@ -792,7 +792,7 @@ leg_132() {
   if [ -z "$detail" ]; then report 0 "$pin_label"; else report 1 "$pin_label" "$detail"; fi
 
   detail=
-  mkdir -p "$repeat_root/ran/deep" "$repeat_root/ran/deep,copy" "$repeat_root/ran/copy" "$repeat_root/ran-broken"
+  mkdir -p "$repeat_root/ran/deep/sub" "$repeat_root/ran/deep,copy" "$repeat_root/ran/copy" "$repeat_root/ran-broken"
   cat >"$repeat_root/ran/dune" <<'DUNE'
 (executable (name tool))
 (rule (alias slow-direct) (action (run ./tool.exe --slow)))
@@ -820,20 +820,30 @@ leg_132() {
 DUNE
   # A name where no path is read is reported, whichever directory it means.
   local longer='has tool.exe where no path is read, so it may run ran/tool.exe'
-  # Words that would normalize to the namesake beside them, were they paths.
-  cat >"$repeat_root/ran/deep/dune" <<'DUNE'
-(test (name reader) (deps ../tool.exe))
-(rule (alias runtest-parent) (deps ../tool.exe) (action (run sh -c "exec ../tool.exe" --prog=../tool.exe)))
+  printf '(test (name reader) (deps ../tool.exe))\n' >"$repeat_root/ran/deep/dune"
+  # Words that would normalize to the namesake beside them, were they paths:
+  # `exec ..` is one component, which the `..` after it takes away.
+  cat >"$repeat_root/ran/deep/sub/dune" <<'DUNE'
+(rule (alias runtest-parent) (deps ../../tool.exe) (action (run sh -c "exec ../../tool.exe")))
+(test (name flagged) (deps ../../tool.exe) (flags (:standard -pp "cpp -P -DPROGRAM=../../tool.exe")))
+(rule (alias runtest-near) (action (run ./tool.exe)))
 DUNE
   printf '(include rules.inc)\n' >"$repeat_root/ran-broken/dune"
   printf '%s\n' 'ran slow-direct' 'ran runtest-chained' 'ran runtest-stranger' 'ran smoke' \
     'ran runtest-comma' 'ran runtest-third' 'ran runtest-fourth' \
-    'ran/deep runtest-below' 'ran/deep runtest-reader' 'ran/deep runtest-parent' 'ran/deep,copy' 'ran/copy' >"$table"
-  tf_aliases "$table" ran ran/tool.ml
+    'ran/deep runtest-below' 'ran/deep runtest-reader' 'ran/deep/sub runtest-parent' 'ran/deep/sub runtest-flagged' \
+    'ran/deep/sub runtest-near' 'ran/deep,copy' 'ran/copy' >"$table"
+  tf_aliases "$table" ran ran/deep/sub/tool.ml
   { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
+@ran/deep/sub/runtest-near" ] && grep -qF 'ran/deep/sub/dune (alias runtest-parent) has tool.exe where' <<<"$tf_err" &&
+    grep -qF 'ran/deep/sub/dune (alias runtest-flagged) has tool.exe where' <<<"$tf_err"; } ||
+    detail="namesake: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
+  [ -n "$detail" ] || tf_aliases "$table" ran ran/tool.ml
+  [ -n "$detail" ] || { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
 @ran/deep/runtest-below
-@ran/deep/runtest-parent
 @ran/deep/runtest-reader
+@ran/deep/sub/runtest-flagged
+@ran/deep/sub/runtest-parent
 @ran/runtest-chained
 @ran/runtest-fourth
 @ran/runtest-third
@@ -859,12 +869,6 @@ aliases: left out: whatever ran-broken/dune runs (unreadable or included dune st
   if [ -z "$detail" ]; then
     tf_aliases "$table" ran ran/copy/tool.ml
     { [ "$tf_rc" = 1 ] && [ -z "$tf_out" ]; } || detail="copy: exit $tf_rc (want 1); out: $tf_out; err: $tf_err"
-  fi
-  if [ -z "$detail" ]; then
-    tf_aliases "$table" ran ran/deep/tool.ml
-    { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
-@ran/runtest-stranger" ] && grep -qF 'ran/deep/dune (alias runtest-parent) has tool.exe where' <<<"$tf_err"; } ||
-      detail="namesake: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
   fi
   rm -rf "$repeat_root/ran" "$repeat_root/ran-broken"
   if [ -z "$detail" ]; then report 0 "$run_label"; else report 1 "$run_label" "$detail"; fi

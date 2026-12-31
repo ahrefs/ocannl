@@ -248,16 +248,17 @@
 # that check them, and a rule that reaches none (`@bin-smoke`, a generated
 # source) is named on stderr. Read: rule, alias, test and inline-test library
 # stanzas, `subdir` included, and in them literal paths, relative to the
-# stanza's directory: the payload of a `%{dep:P}`, `%{exe:P}` or `%{read:P}`,
-# and an operand dune itself takes for a path (a dependency, a `run` program
-# with a `/`, what `diff`, `cmp`, `copy`, `cat` and `with-stdin-from` read).
-# NAME.exe anywhere else (an argument, a shell line, a word under `chdir`, a
-# path spelled through a variable, a stanza of another kind) is not followed:
-# its stanza is named on stderr as left out, by that name alone, so perhaps
-# for a namesake in another directory. NOT read and NOT reported: a name
-# itself built from a variable or matched by a glob, a written file named
-# anywhere else, an alias another alias depends on, a module the executable
-# links. A dune file that does not read (an `include`) is named on stderr.
+# stanza's directory: the payload of a `%{dep:P}`, `%{exe:P}` or `%{read:P}`;
+# in `deps`, a bare name or one in `(:name ...)` or `(file ...)`; in an
+# action, a `run` program with a `/`, what `diff` compares and what
+# `with-stdout-to` and its kin write. NAME.exe anywhere else (another field,
+# an argument, a shell line, a word under `chdir`, a path spelled through a
+# variable, a stanza of another kind) is not followed: its stanza is named on
+# stderr as left out, by that name alone, so perhaps for a namesake in another
+# directory. NOT read and NOT reported: a name itself built from a variable or
+# matched by a glob, a written file named anywhere else, an alias another
+# alias depends on, a module the executable links. A dune file that does not
+# read (an `include`) is named on stderr.
 # For anything past that -- a helper module or an inline-test library's source
 # names no test, and is reported on stderr -- `affected --files` follows the
 # build graph. Exit 0, every PATH found; 1, some PATH found nothing (the others are
@@ -1491,43 +1492,51 @@ alias_runs_perl='
         next;
       }
       my (@aliases, @targets, %reads, @text);
-      my $read;
-      $read = sub {
-        my ($x, $moved) = @_;
-        # The payloads are paths wherever they stand; other text is kept, to
-        # be reported and not guessed at.
-        unless (ref $x) {
-          $x =~ s/%\{(?:dep|exe|read|read-lines|read-strings):([^{}\/][^{}]*)\}/$reads{at_dir($dir, $1)} = 1; " "/ge;
-          push @text, $x;
-          return;
-        }
-        my ($head, @args) = @$x;
-        $head = "" if !defined $head || ref $head;
-        # An action may name its targets where the rule does not.
-        my $to = $head =~ /^(?:with-(?:stdout|stderr|outputs)-to|write-file)$/ ? 0 : $head =~ /^copy#?$/ ? 1 : -1;
-        # The operands dune takes for a path, relative to the stanza. Under
-        # `chdir` a word may be relative to another directory.
-        my $paths = $moved ? 0
-          : $head =~ /^(?:deps|:.*|file|cat)$/ ? @args
-          : $head =~ /^(?:diff\??|cmp)$/ ? 2
-          : $head =~ /^(?:copy#?|with-stdin-from)$/ ? 1
-          : $head =~ /^(?:dynamic-)?run$/ && @args && !ref $args[0] && $args[0] =~ m{/} ? 1 : 0;
-        for my $i (0 .. $#args) {
-          my $arg = $args[$i];
-          my $literal = !ref $arg && $arg !~ m{%\{|^/};
-          if ($i == $to && $literal) { push @targets, at_dir($dir, $arg) }
-          elsif ($i < $paths && $literal) { $reads{at_dir($dir, $arg)} = 1 }
-          else { $read->($arg, $moved || $head eq "chdir") }
-        }
-        $read->($x->[0], $moved) if ref $x->[0];
+      # Two contexts yield paths, the dependencies and the action; $text is
+      # everything else, reported and never guessed at. A %{dep:P} payload is
+      # a path in any of them.
+      my ($text, $path, $deps, $action);
+      $text = sub {
+        my ($x) = @_;
+        if (ref $x) { $text->($_) for @$x; return }
+        $x =~ s/%\{(?:dep|exe|read|read-lines|read-strings):([^{}\/][^{}]*)\}/$reads{at_dir($dir, $1)} = 1; " "/ge;
+        push @text, $x;
       };
+      $path = sub { # INTO WORD: a literal path relative to the stanza, into the reads or the targets
+        my ($into, $x) = @_;
+        if (ref $x || $x =~ m{%\{|^/}) { $text->($x) } else { $into->(at_dir($dir, $x)) }
+      };
+      my $reads = sub { $reads{$_[0]} = 1 };
+      my $writes = sub { push @targets, $_[0] };
+      $deps = sub {
+        for my $x (@_) {
+          if (!ref $x) { $path->($reads, $x) }
+          elsif (@$x && !ref $x->[0] && $x->[0] =~ /^(?::.*|file)$/) { $deps->(@$x[1 .. $#$x]) }
+          else { $text->($x) }
+        }
+      };
+      $action = sub {
+        my ($x) = @_;
+        # A word under `chdir` may be relative to another directory.
+        return $text->($x) if !ref $x || !@$x || ref $x->[0] || $x->[0] eq "chdir";
+        my ($head, @args) = @$x;
+        if ($head =~ /^with-(?:stdout|stderr|outputs)-to$/) { $path->($writes, shift @args) }
+        elsif ($head eq "run" && @args && !ref $args[0] && $args[0] =~ m{/}) { $path->($reads, shift @args) }
+        elsif ($head =~ /^diff\??$/) { $path->($reads, $_) for splice @args, 0, 2 }
+        $action->($_) for @args;
+      };
+      @fields = map { ref $_ && @$_ && !ref $_->[0] && $_->[0] eq "inline_tests" ? @$_[1 .. $#$_] : $_ } @fields;
       for my $f (@fields) {
         my ($head, @args) = ref $f ? @$f : ($f);
         $head = "" if !defined $head || ref $head;
         if ($head =~ /^alias(?:es)?$/ || ($kind eq "alias" && $head eq "name")) { push @aliases, @args }
         elsif ($head =~ /^names?$/) { push @aliases, map { "runtest-$_" } @args }
-        elsif ($head =~ /^targets?$/) { push @targets, map { at_dir($dir, ref $_ ? $_->[1] : $_) } @args }
-        else { $read->($f) }
+        elsif ($head =~ /^targets?$/) { $path->($writes, ref $_ ? $_->[1] : $_) for @args }
+        elsif ($head eq "deps") { $deps->(@args) }
+        elsif ($head eq "action") { $action->($_) for @args }
+        # A rule may give its action with no field around it.
+        elsif ($kind eq "rule" && $head =~ /^(?:run|progn|diff\??|with-.*|ignore-.*)$/) { $action->($f) }
+        else { $text->($f) }
       }
       my $r = { file => $file, kind => $kind, dir => $dir, aliases => \@aliases, targets => \@targets, reads => \%reads, text => \@text };
       push @longer, $r if @text;
