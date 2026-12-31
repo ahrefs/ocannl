@@ -3118,6 +3118,15 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   leaves beside its targets persist, as between two dune runs). `tools/test-test-run.sh` leg 84
   pins all of it against a real dune, with a mutant without the replay as the control that dune's
   `--force` alone never re-runs a target-producing test.
+  **For a load flake, add `--load N`** (gh-ocannl-2604; `repeat --direct --load N [--load-low] K
+  @<dir>/runtest-<name>`) in place of a throwaway stress script: N arithmetic loops keep N CPUs busy
+  from the first iteration to the last, at the caller's priority or at nice 19, and end with the set
+  however it ends, a SIGKILL of the coordinator included. Run it inside `execution slot`: N is at
+  most the box's CPUs over its slots (6 on rog-nv-linux), and a larger N is refused with the share.
+  The run's `load` file says what ran; `LOAD LOST` means a worker ended early, so the set proves
+  nothing about load. Run the same set once without it, as the quiet half. It does not reach the
+  load past the cores, the fork churn or macOS's background band that some flakes needed; legs 84b
+  and 84c pin it.
   For one fresh, TIMED run of named tests (a before/after wall-time comparison),
   `tools/test-run.sh fresh @<dir>/runtest-<name> [@<dir>/slow-<name>...]` hands dune a build
   directory of the run's own with `--force --cache=disabled`: the closure compiles there (some

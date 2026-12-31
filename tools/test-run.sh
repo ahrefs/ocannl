@@ -68,7 +68,8 @@
 #                           [DUNE ARGS...]             # what `run` would inject and take; runs nothing
 #   tools/test-run.sh repeat [--cap N] [--test-cap N] [--alone] [--targets-file FILE]... N
 #                            [DUNE ARGS...]            # compare N isolated runs
-#   tools/test-run.sh repeat [--cap N] [--test-cap N] [--alone] [--targets-file FILE]... --direct N
+#   tools/test-run.sh repeat [--cap N] [--test-cap N] [--alone] [--targets-file FILE]... --direct
+#                            [--load N [--load-low]] N
 #                            [@DIR/KIND-NAME...] [-j N] # build once, replay the tests N times
 #                                                      # (tools/repeat-steps.sh says how)
 #   tools/test-run.sh fresh [--cap N] [--test-cap N] [--expect-backend B]... [--targets-file FILE]...
@@ -350,6 +351,23 @@
 # file a test leaves beside its targets is there for the next iteration, as it
 # would be for a second dune run).
 #
+# `--load N` (with --direct only; gh-ocannl-2604) keeps N CPUs busy from the first
+# iteration's start to the last one's end, for a test whose timing under load is
+# the question: N single-threaded arithmetic loops, no compiler and no network, at
+# the caller's priority, or at nice 19 with `--load-low`. N is at most the set's
+# share of the box -- its CPUs over the slots of the fleet slot the set runs in
+# (FLEET_SLOT_HELD), or all of them outside one -- and a larger one is refused
+# (exit 2) naming the share. The load ends with the set however that ends: the
+# coordinator stops it after a green or red set, a bound, a refusal or a
+# cancellation, and each worker exits by itself within milliseconds of CPU time once the
+# coordinator is no longer its parent, which covers a SIGKILL. The run's `load`
+# file and log state what ran: the workers, their priority, the share, the load
+# average at both ends, and each worker's CPU time. A set that lost a worker
+# before its last iteration ended is LOAD LOST (exit 1) unless something redder
+# is to be said; a worker someone suspended has not ended, and only its CPU time in
+# the record tells. Not covered: load past the share, fork or I/O churn, memory
+# pressure, macOS's background band, and the build phase, which runs unloaded.
+#
 # `fresh` runs the named per-test aliases once, as `run` does (cap, slot, width,
 # digest), but fresh: dune is given a build directory of the run's own
 # (`<run>/build`, removed when the run ends), `--force` and `--cache=disabled`,
@@ -607,7 +625,7 @@ opt_value() { # WHAT ARGV...: WHAT names the value in the refusal ("a value", "a
   [ -n "$opt_value" ] || die "${1%%=*} requires $what"
 }
 
-# A flag option (repeat's `--alone` and `--direct`, bisect's
+# A flag option (repeat's `--alone`, `--direct` and `--load-low`, bisect's
 # `--no-first-parent`) takes no value, so `--flag=V` is refused by name. Read
 # past, `repeat --alone=1 2 @x` took `--alone=1` for the repeat count, and
 # `bisect --no-first-parent=x` met only "unknown option". Every flag's arm
@@ -661,7 +679,7 @@ refuse_leading_alias() { # FORM DUNE-ARGS...: FORM is the usage up to the verb
 }
 
 reject_misplaced_options() {
-  # dune has no `--cap`, `--test-cap`, `--alone` or `--direct`, so any of them among the arguments
+  # dune has no `--cap`, `--test-cap`, `--alone`, `--direct` or `--load`, so any of them among the arguments
   # FORWARDED to dune is this script's options written on the wrong side of the
   # target -- never something a caller could mean. Left to reach dune it exits 1
   # with `dune: unknown option`, having built nothing; the digest would now
@@ -679,9 +697,10 @@ reject_misplaced_options() {
   tools/test-run.sh $pp_usage
   dune has no such option, so this would have exited 1 having run nothing." ;;
       --cap | --cap=* | --alone | --alone=* | --test-cap | --test-cap=* | --direct | --direct=* | \
+        --load | --load=* | --load-low | --load-low=* | \
         --expect-backend | --expect-backend=* | --targets-file | --targets-file=*)
         case $sub in
-          repeat) form='repeat [--cap N] [--test-cap N] [--alone] [--direct] [--targets-file FILE]... N [DUNE ARGS...]' ;;
+          repeat) form='repeat [--cap N] [--test-cap N] [--alone] [--direct [--load N [--load-low]]] [--targets-file FILE]... N [DUNE ARGS...]' ;;
           fresh) form='fresh [--cap N] [--test-cap N] [--expect-backend B]... [--targets-file FILE]... @DIR/KIND-NAME... [-j N]' ;;
           bisect) form=$bisect_usage ;;
           prepush) form=$pp_usage ;;
@@ -2959,7 +2978,7 @@ explicit_action_boundaries() { # dune argv
 fresh_argv() { # operands
   local arg jobs= seen verb=fresh form='fresh [--cap N] [--test-cap N] @DIR/KIND-NAME... [-j N]' other='use `run`'
   if [ "$sub" = repeat ]; then
-    verb="repeat --direct" form='repeat [--cap N] [--test-cap N] [--alone] --direct N @DIR/KIND-NAME... [-j N]'
+    verb="repeat --direct" form='repeat [--cap N] [--test-cap N] [--alone] --direct [--load N [--load-low]] N @DIR/KIND-NAME... [-j N]'
     other='repeat it without --direct'
   fi
   fresh_aliases=() fresh_args=() fresh_jobs=

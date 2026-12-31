@@ -438,6 +438,12 @@ cleanup_fixture() {
   if [ -n "${member:-}" ]; then kill_member; fi
   if [ -n "${repeat_pid:-}" ] && kill -0 "$repeat_pid" 2>/dev/null; then
     kill -TERM "$repeat_pid" 2>/dev/null
+    # Bounded: a coordinator that cannot end its set must not hold this exit.
+    for ((waited = 0; waited < 150; waited++)); do
+      case $(pstate "$repeat_pid") in '' | Z) break ;; esac
+      sleep 0.1
+    done
+    [ "$waited" -lt 150 ] || kill -KILL "$repeat_pid" 2>/dev/null
     wait "$repeat_pid" 2>/dev/null
   fi
   if [ -n "${legacy_holder:-}" ] && kill -0 "$legacy_holder" 2>/dev/null; then

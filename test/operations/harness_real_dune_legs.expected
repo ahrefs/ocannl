@@ -71,6 +71,7 @@ tools/test-test-run-options.sh
 tools/test-test-run-prepush.sh
 tools/test-test-run-queued.sh
 tools/test-test-run-repeat.sh	84: repeat --direct builds once and replays the rules #repeat
+tools/test-test-run-repeat.sh	84c: repeat --load runs with the repetitions and ends with them #repeat
 tools/test-test-run-roots.sh
 tools/test-test-run-stop.sh
 tools/test-test-run-subject.sh
