@@ -21,14 +21,24 @@ module For_testing : sig
     unit -> (string * (Ppxlib.location -> Ppxlib.expression * Ppxlib.expression)) list
 
   val assignment_ops : unit -> (string * (Ppxlib.location -> bool * Ppxlib.expression)) list
+  val unmapped_operators : string list
+  val ocaml_operators : string list
   val dsl_function_names : string list
   val is_operator : string -> bool
+
+  val late_entries_after_reopening : name:string -> times:int -> int
+  (** The scope entries that [%op] keeps under [times] nested [let]s of [name], each with an [open]
+      of [NTDSL.O] in its body. *)
+
   val is_primitive_op : string -> bool
   val op_primitive_names : string list
   val is_op_primitive : string -> bool
   val tensor_operand_op_names : string list
 
   val cd_expr_expander :
+    loc:Ppxlib.location -> path:string -> Ppxlib.expression -> Ppxlib.expression
+
+  val op_expr_expander :
     loc:Ppxlib.location -> path:string -> Ppxlib.expression -> Ppxlib.expression
 
   val cd_lookup_unary_op : loc:Ppxlib.location -> string -> Ppxlib.expression * Ppxlib.expression

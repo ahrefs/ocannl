@@ -27,7 +27,13 @@ let piped_open x =
   x
   |>
   let open! M in
-  relu]
+  relu
+
+(* So does one into a function that returns a name of the definition in one branch only
+   (gh-ocannl-3218). *)
+let piped_mixed ~flag x =
+  let own a = NTDSL.neg a in
+  x |> if flag then own else M.relu]
 
 (* This expansion-only probe leaves the escaped integer for OCaml's float type check. *)
 let escaped_integer_initializer source = [%op { w = source **. [%oc 2] }]

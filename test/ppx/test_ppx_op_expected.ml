@@ -1060,3 +1060,32 @@ let _constrained_capture =
     fun x ->
       Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
         (fun () -> __ocannl_body x)
+let make_scaled ~scale n () = NTDSL.number (scale *. (Float.of_int n))
+let _escape_before_unit =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list ["_escape_before_unit"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+           (fun () -> make_scaled ~scale:2.0 n ()))
+let _inner_escape_before_unit =
+  let open! TDSL.O in
+    fun ~n x ->
+      (+) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list
+                               ["_inner_escape_before_unit"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+           (fun () -> make_scaled ~scale:2.0 (Stdlib.succ n) ()))
+let _escape_before_unit_initializer =
+  let open! TDSL.O in
+    fun () ->
+      let ebu_w =
+        (TDSL.param ?more_label:None ?value:None ?values:None
+           ?param_init:(Some (NTDSL.kaiming uniform ())) "ebu_w") () in
+      ebu_w

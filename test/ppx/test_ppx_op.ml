@@ -210,3 +210,10 @@ let ( let* ) x f = f x
 let%op _constrained_capture x =
   let* y = x in
   (y ++ "ab => a" [ "b" ] : Tensor.t)
+
+(* gh-ocannl-3218: an escape is redundant before a [()], where arguments are OCaml's, and reads as
+   valid. It is expanded in whatever part of the argument it stands. *)
+let make_scaled ~scale n () = NTDSL.number (scale *. Float.of_int n)
+let%op _escape_before_unit ~n x = x + make_scaled ~scale:[%oc 2.0] [%oc n] ()
+let%op _inner_escape_before_unit ~n x = x + make_scaled ~scale:2.0 (Stdlib.succ [%oc n]) ()
+let%op _escape_before_unit_initializer () = { ebu_w = kaiming [%oc uniform] () }

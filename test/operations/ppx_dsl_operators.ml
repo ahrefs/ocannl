@@ -131,7 +131,7 @@ let check_operators ~o_by_name ~dsl_by_name ~is_operator ~operators ~unmapped_ex
   dup_errs @ mapping_errs @ stale_swapped @ missing_errs @ stale_unmapped
 
 let check_op_primitives ~o_names ~shared_primitives ~op_primitive_names ~is_op_primitive =
-  let dup_errs = check_no_duplicates ~what:"Ppx_op.op_primitive_names" op_primitive_names in
+  let dup_errs = check_no_duplicates ~what:"Ppx_shared.op_primitive_names" op_primitive_names in
   let expected = sorted (List.filter shared_primitives ~f:(mem o_names)) in
   let actual = sorted op_primitive_names in
   let missing =
@@ -158,7 +158,7 @@ let check_op_primitives ~o_names ~shared_primitives ~op_primitive_names ~is_op_p
         if Bool.equal (is_op_primitive n) (mem op_primitive_names n) then None
         else
           Some
-            (Printf.sprintf "Ppx_op.is_op_primitive %S = %b disagrees with op_primitive_names" n
+            (Printf.sprintf "Ppx_shared.is_op_primitive %S = %b disagrees with op_primitive_names" n
                (is_op_primitive n)))
   in
   dup_errs @ missing @ extra @ pred_mismatch
@@ -325,14 +325,9 @@ let report_violations ~what errs =
 
 (* Make_DSL.O bindings that are symbolic operators or renamed from Make_DSL and are not mapped in
    Ppx_shared.operators. An initializer or [%extend_dsls] root headed by one qualifies to an unbound
-   [NTDSL]/[TDSL] name, a compile error. *)
-let unmapped_o_operators =
-  [
-    (* [lt] with swapped operands: mapping needs an evaluation-order rewrite like [@|]'s. *)
-    ">";
-    (* [le] with swapped operands, as for [>]. *)
-    ">=";
-  ]
+   [NTDSL]/[TDSL] name, a compile error. Those of today are [lt] and [le] with swapped operands:
+   mapping them needs an evaluation-order rewrite like [@|]'s. *)
+let unmapped_o_operators = Ppx.unmapped_operators
 
 (* Mapped operators in Ppx_shared.operators whose Make_DSL.O and Make_DSL targets take operands in
    opposite order. [add_module_qualifier_to_applied_function] swaps [**.] -> [pointpow]
@@ -458,11 +453,29 @@ let () =
       report_violations ~what:"operators" errs;
       p_empty "every operator mapping agrees bidirectionally with Make_DSL.O and Make_DSL"
         ~over:tdsl_o_names errs);
+  (* An operator that an initializer leaves bare is OCaml's and not the DSL's (gh-ocannl-3218). *)
+  Verdict.case "Ppx_shared.ocaml_operators pinned against Stdlib and Make_DSL.O" (fun () ->
+      let of_any_result = List.filter (Cmi.stdlib_names_of_any_result ()) ~f:Ppx.is_operator in
+      let errs =
+        compare_sorted_formatted ~what:"ocaml_operators"
+          (List.filter of_any_result ~f:(fun name -> not (mem tdsl_o_names name)))
+          Ppx.ocaml_operators
+      in
+      report_violations ~what:"ocaml_operators" errs;
+      p_empty
+        "ocaml_operators equals Stdlib's operators of any result that Make_DSL.O does not bind"
+        ~over:of_any_result errs;
+      p_none "Make_DSL.O binds no operator that an initializer leaves bare" Ppx.ocaml_operators
+        ~f:(mem tdsl_o_names));
+  Verdict.case "Ppx_op_late.late_under_open keeps one entry a name for each open" (fun () ->
+      p_all "binding a name and opening O again adds two entries each time" [ 1; 2; 5; 12 ]
+        ~f:(fun times -> Ppx.late_entries_after_reopening ~name:"neg" ~times = 2 * times));
   let shared_primitives =
     List.concat_map [ Ppx.binary_ops (); Ppx.unary_ops (); Ppx.ternary_ops () ] ~f:(List.map ~f:fst)
     |> List.dedup_and_sort ~compare:String.compare
   in
-  Verdict.case "Ppx_op.is_op_primitive pinned against (shared primitives ∩ Make_DSL.O)" (fun () ->
+  Verdict.case "Ppx_shared.is_op_primitive pinned against (shared primitives ∩ Make_DSL.O)"
+    (fun () ->
       let errs =
         check_op_primitives ~o_names:tdsl_o_names ~shared_primitives
           ~op_primitive_names:Ppx.op_primitive_names ~is_op_primitive:Ppx.is_op_primitive

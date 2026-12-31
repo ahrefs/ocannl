@@ -138,6 +138,7 @@ let%op parameter_pipeline ( |> ) a b () = { w = a |> b }
 
 module Own_add = struct
   let add a b = NTDSL.sub a b
+  let stretch a = NTDSL.neg a
 end
 
 (* The names an [open] brings in are unknown to the PPX: the call is the DSL's. *)
@@ -168,6 +169,41 @@ let let_then_open a b =
          add a b);
     }]
 
+(* In an arm the names of the DSL are its functions, also beside the user's own (gh-ocannl-3218). *)
+let apart a b = NTDSL.sub a b
+let arm k a b = [%op { w = (match k with 0 -> add a b | _ -> apart a b) }]
+
+(* But not where an [open], around the [match] or in the arm, can bring them in: the call was the
+   opened module's before arms were qualified. *)
+let arm_under_open k a =
+  [%op
+    {
+      w =
+        (let open! Own_add in
+         match k with 0 -> stretch a | _ -> NTDSL.relu a);
+    }]
+
+let arm_with_open k a = [%op { w = (match k with 0 -> Own_add.(stretch a) | _ -> NTDSL.relu a) }]
+
+let arm_own k a b =
+  [%op
+    {
+      w =
+        (let add a b = NTDSL.sub a b in
+         match k with 0 -> add a b | _ -> NTDSL.relu a);
+    }]
+
+let%op arm_parameter ~k ~(stretch : Tensor.t -> Tensor.op_fun) a () =
+  { w = (match k with 0 -> stretch a | _ -> NTDSL.relu a) }
+
+(* A parameter named like OCaml's own operator is called in an escape within the initializer. *)
+let%op inner_pipeline_parameter ( |> ) a b () =
+  {
+    w =
+      (let _ = () in
+       [%oc a |> b]);
+  }
+
 let () =
   let source = Tensor.term_init [| 2.; -4.; 8.; -16. |] ~grad_spec:Prohibit_grad () in
   let other = Tensor.term_init [| 1.; 2.; -3.; 4. |] ~grad_spec:Prohibit_grad () in
@@ -177,6 +213,7 @@ let () =
       (Context.cpu ()) (TDSL.O.add source other)
   in
   let sum = [| 3.; -2.; 5.; -12. |] and difference = [| 1.; -6.; 11.; -20. |] in
+  let negated = [| -2.; 4.; -8.; 16. |] in
   let cases =
     [
       ("let", let_bound source other, difference);
@@ -216,6 +253,17 @@ let () =
       ("name from an open", name_from_open source other, sum);
       ("name qualified by its module", name_through_open source other, difference);
       ("let, then an open", let_then_open source other, difference);
+      ("an arm calling the DSL", arm 0 source other, sum);
+      ("an arm calling an outer function", arm 1 source other, difference);
+      ("an arm under an open", arm_under_open 0 source, negated);
+      ("an arm with an open", arm_with_open 0 source, negated);
+      ("an arm calling a local add", arm_own 0 source other, difference);
+      ( "an arm calling a parameter before ()",
+        arm_parameter ~k:0 ~stretch:(fun a -> NTDSL.sub a other) source (),
+        difference );
+      ( "escaped pipeline operator before ()",
+        inner_pipeline_parameter (fun a b -> NTDSL.sub a b) source other (),
+        difference );
     ]
   in
   let requests =

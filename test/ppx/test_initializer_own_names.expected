@@ -21,3 +21,10 @@ pipeline operator before (): the initializer computes its expected values: true
 name from an open: the initializer computes its expected values: true
 name qualified by its module: the initializer computes its expected values: true
 let, then an open: the initializer computes its expected values: true
+an arm calling the DSL: the initializer computes its expected values: true
+an arm calling an outer function: the initializer computes its expected values: true
+an arm under an open: the initializer computes its expected values: true
+an arm with an open: the initializer computes its expected values: true
+an arm calling a local add: the initializer computes its expected values: true
+an arm calling a parameter before (): the initializer computes its expected values: true
+escaped pipeline operator before (): the initializer computes its expected values: true

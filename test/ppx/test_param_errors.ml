@@ -432,14 +432,6 @@ let%op shadowed_inner_power a ( **. ) () x =
   }
   * x
 
-let%op shadowed_inner_pipeline a ( |> ) g () x =
-  {
-    w =
-      (let _unused = 1 in
-       [%oc a |> g]);
-  }
-  * x
-
 (* A primitive or an operator that is not applied gets a label, and with it the prefix. *)
 let%op shadowed_bare relu () x = { w = relu } * x
 let%op shadowed_bare_constrained ( + ) () x = { w = (( + ) : _) } * x
@@ -479,5 +471,162 @@ let%op unshadowed_rebound uniform () x =
 
 let%op unshadowed_generated a einsum1 () x = { w = a ++ "i => i" } * einsum1 x
 
+(* OCaml's operators are not the DSL's: one reaches the parameter in an escape within the
+   initializer too (gh-ocannl-3218). *)
+let%op unshadowed_inner_pipeline a ( |> ) g () x =
+  {
+    w =
+      (let _unused = 1 in
+       [%oc a |> g]);
+  }
+  * x
+
+let%op unshadowed_inner_application a ( @@ ) g () x =
+  {
+    w =
+      (let _unused = 1 in
+       [%oc g @@ a]);
+  }
+  * x
+
+(* In an arm a name that the definition binds is left as written, a named einsum form included. *)
+let%op unshadowed_arm ~stride ~k einsum1 a () x =
+  { w = (match k with 0 -> uniform () | _ -> einsum1 "stride*o => o" a) } * x
+
+(* No operator of the DSL is ever bare in an initializer's result: [NTDSL] has no [( > )] or [( >=
+   )], and bare they would be [TDSL.O]'s. Nor is an operator that the PPX does not know, which an
+   extension of the DSL may have. *)
+let comparison a b =
+  [%op
+    {
+      w =
+        (let x = b in
+         [%oc a > x]);
+    }]
+
+let comparison_or_equal a b =
+  [%op
+    {
+      w =
+        (let x = b in
+         [%oc a >= x]);
+    }]
+
+let comparison_arm k a b = [%op { w = (match k with 0 -> a > b | _ -> [%oc a >= b]) }]
+
+let unknown_operator a b =
+  [%op
+    {
+      w =
+        (let x = b in
+         [%oc a <+> x]);
+    }]
+
 (* A parameter that the declaration does not name may be bound after the [()]. *)
 let%op unshadowed_generated_late a () einsum1 x = { w = neg (a ++ "i => i") } * einsum1 x
+
+(* An [open] of a DSL's [O] makes the names of [O] the DSL's again, and an inline declaration is
+   lifted out of it (gh-ocannl-3218). There such a name would be the parameter before the [()],
+   without a word: refused, in every field, and also where a [let] binds the name in between. *)
+let%op opened_operand ~stretch a () x =
+  (let open! NTDSL.O in
+   { w = NTDSL.neg (stretch a) })
+  * stretch x
+
+let%op opened_operand_after_let ~stretch a () x =
+  let stretch t = NTDSL.O.relu t in
+  (let open! NTDSL.O in
+   { w = NTDSL.neg (stretch a) })
+  + stretch x
+
+let%op opened_operator ( + ) a () x =
+  (let open! NTDSL.O in
+   { w = neg (a + a) })
+  * x
+
+let%op opened_field ~offsets () x =
+  (let open! NTDSL.O in
+   { b; o = [ offsets ] })
+  + x
+
+(* Accepted: the result, which is qualified; an [open] inside the declaration; and a name that no
+   parameter before the [()] has, which is the DSL's at the [()] too. *)
+let%op opened_result ~uniform () x =
+  (let open! NTDSL.O in
+   { w = uniform () })
+  * uniform x
+
+let%op open_in_initializer ~uniform () x =
+  {
+    w =
+      (let open! NTDSL.O in
+       uniform ());
+  }
+  * uniform x
+
+let%op open_in_operand ~stretch a () x =
+  (let open! NTDSL.O in
+   { w = NTDSL.neg NTDSL.O.(stretch a) })
+  * stretch x
+
+let%op opened_let_only a () x =
+  let stretch t = NTDSL.O.relu t in
+  (let open! NTDSL.O in
+   { w = NTDSL.neg (stretch a) })
+  + stretch x
+
+(* Bound again under the [open], in the initializer or around it, the name is no longer the
+   DSL's. *)
+let%op rebound_in_initializer ~stretch a () x =
+  {
+    w =
+      (let open! NTDSL.O in
+       let stretch t = NTDSL.neg t in
+       stretch a);
+  }
+  * stretch x
+
+let%op rebound_under_open a () x =
+  let open! NTDSL.O in
+  let stretch t = relu t in
+  { w = NTDSL.neg (stretch a) } * stretch x
+
+(* The evidence that a parameter is no tensor follows the same scope: under the [open] these are the
+   DSL's einsum form and power, whatever the definition binds around it. *)
+let%op opened_stride ~einsum1 stride a = NTDSL.O.(einsum1 "stride*i => i" a) + einsum1 "i" a
+let%op opened_exponent ~pow:( **. ) x p = NTDSL.O.(x **. p) + (x **. 2.0)
+
+let%op opened_exponent_after_let x p =
+  let ( **. ) b _ = relu b in
+  NTDSL.O.(x **. p) + (x **. 2.0)
+
+let%op rebound_exponent x p =
+  let open! NTDSL.O in
+  let ( **. ) b e = b - e in
+  x **. p
+
+(* In an arm an operator of the user's needs no escape, like a function of theirs. *)
+let user_operator_arms k a b =
+  [%op
+    {
+      w =
+        (match k with
+        | 0 -> [%oc a <+> b]
+        | 1 -> [%oc a mod b]
+        | 2 -> [%oc a |> ( mod ) b]
+        | _ -> add a b);
+    }]
+
+let%op own_operator_arm ~k ( <+> ) a b () x =
+  { w = (match k with 0 -> [%oc a <+> b] | 1 -> [%oc my_init a] | _ -> add a b) } * x
+
+(* An operator in an argument is no result: it is OCaml's, as anywhere in an escape. *)
+let operator_argument_arms k n =
+  [%op
+    {
+      w =
+        (match k with
+        | 0 -> my_init [%oc n mod 2]
+        | 1 -> [%oc my_init (n mod 2)]
+        | _ -> uniform_at [%oc n mod 2] ());
+    }]

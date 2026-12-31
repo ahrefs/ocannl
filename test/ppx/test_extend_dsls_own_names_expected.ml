@@ -159,6 +159,25 @@ module DSL_modules =
             fun a ->
               Tensor.Scheme.For_ppx.apply __ocannl_scheme [a]
                 (fun () -> __ocannl_body a)
+        and pipeline =
+          let open! TDSL.O in
+            fun ~own a b ->
+              let sub b a =
+                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                  (fun () -> NTDSL.sub b a) in
+              let add b a =
+                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                  (fun () -> NTDSL.sub a b) in
+              let __x = (+) ?label:None a (TDSL.number ?label:None 0.0) in
+              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                (fun () ->
+                   (if own
+                    then
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> sub b)
+                    else
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> add b)) __x)
         and escaped_head =
           let open! TDSL.O in
             let __ocannl_body a b =
@@ -169,7 +188,7 @@ module DSL_modules =
                 (fun () -> add a b) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:67"
+                ~name:"%op function at ./test_extend_dsls_own_names.ml:74"
                 ~arity:2
                 (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
             fun a b ->
@@ -183,7 +202,7 @@ module DSL_modules =
                   (fun () -> TDSL.add a b) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:72"
+                ~name:"%op function at ./test_extend_dsls_own_names.ml:79"
                 ~arity:2
                 (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
             fun a b ->
@@ -201,7 +220,7 @@ module DSL_modules =
                   (fun () -> add a b) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:77"
+                ~name:"%op function at ./test_extend_dsls_own_names.ml:84"
                 ~arity:2
                 (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
             fun a b ->
@@ -214,7 +233,7 @@ module DSL_modules =
                 (fun () -> TDSL.pointmul a b) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_extend_dsls_own_names.ml:84"
+                ~name:"%op function at ./test_extend_dsls_own_names.ml:91"
                 ~arity:2
                 (function | a::b::[] -> __ocannl_body a b | _ -> assert false) in
             fun a b ->
@@ -236,10 +255,11 @@ module DSL_modules =
                     and ext_7 = sequence
                     and ext_8 = infix
                     and ext_9 = power
-                    and ext_10 = escaped_head
-                    and ext_11 = name_from_open
-                    and ext_12 = let_then_open
-                    and ext_13 = mul
+                    and ext_10 = pipeline
+                    and ext_11 = escaped_head
+                    and ext_12 = name_from_open
+                    and ext_13 = let_then_open
+                    and ext_14 = mul
                   end
               end
             include TDSL.O
@@ -264,14 +284,16 @@ module DSL_modules =
               Ocannl_ext_callees.ext_8 a b ?label ?node_label ()
             and power ?label ?node_label a =
               Ocannl_ext_callees.ext_9 a ?label ?node_label ()
+            and pipeline ?label ?node_label ~own a b =
+              Ocannl_ext_callees.ext_10 ~own a b ?label ?node_label ()
             and escaped_head ?label ?node_label a b =
-              Ocannl_ext_callees.ext_10 a b ?label ?node_label ()
-            and name_from_open ?label ?node_label a b =
               Ocannl_ext_callees.ext_11 a b ?label ?node_label ()
-            and let_then_open ?label ?node_label a b =
+            and name_from_open ?label ?node_label a b =
               Ocannl_ext_callees.ext_12 a b ?label ?node_label ()
-            and mul ?label ?node_label a b =
+            and let_then_open ?label ?node_label a b =
               Ocannl_ext_callees.ext_13 a b ?label ?node_label ()
+            and mul ?label ?node_label a b =
+              Ocannl_ext_callees.ext_14 a b ?label ?node_label ()
           end
       end
     module NTDSL =
@@ -362,6 +384,25 @@ module DSL_modules =
                   (fun () -> NTDSL.relu base) in
               Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
                 (fun () -> a **. (NTDSL.number ?label:None 2.0))
+        and pipeline =
+          let open! NTDSL.O in
+            fun ~own a b ->
+              let sub b a =
+                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                  (fun () -> NTDSL.sub b a) in
+              let add b a =
+                Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                  (fun () -> NTDSL.sub a b) in
+              let __x = (+) ?label:None a (NTDSL.number ?label:None 0.0) in
+              Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                (fun () ->
+                   (if own
+                    then
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> sub b)
+                    else
+                      Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+                        (fun () -> add b)) __x)
         and escaped_head =
           let open! NTDSL.O in
             fun a b ->
@@ -407,10 +448,11 @@ module DSL_modules =
                     and ext_7 = sequence
                     and ext_8 = infix
                     and ext_9 = power
-                    and ext_10 = escaped_head
-                    and ext_11 = name_from_open
-                    and ext_12 = let_then_open
-                    and ext_13 = mul
+                    and ext_10 = pipeline
+                    and ext_11 = escaped_head
+                    and ext_12 = name_from_open
+                    and ext_13 = let_then_open
+                    and ext_14 = mul
                   end
               end
             include NTDSL.O
@@ -435,14 +477,16 @@ module DSL_modules =
               Ocannl_ext_callees.ext_8 a b ?label ?node_label ()
             and power ?label ?node_label a =
               Ocannl_ext_callees.ext_9 a ?label ?node_label ()
+            and pipeline ?label ?node_label ~own a b =
+              Ocannl_ext_callees.ext_10 ~own a b ?label ?node_label ()
             and escaped_head ?label ?node_label a b =
-              Ocannl_ext_callees.ext_10 a b ?label ?node_label ()
-            and name_from_open ?label ?node_label a b =
               Ocannl_ext_callees.ext_11 a b ?label ?node_label ()
-            and let_then_open ?label ?node_label a b =
+            and name_from_open ?label ?node_label a b =
               Ocannl_ext_callees.ext_12 a b ?label ?node_label ()
-            and mul ?label ?node_label a b =
+            and let_then_open ?label ?node_label a b =
               Ocannl_ext_callees.ext_13 a b ?label ?node_label ()
+            and mul ?label ?node_label a b =
+              Ocannl_ext_callees.ext_14 a b ?label ?node_label ()
           end
       end
   end
@@ -471,6 +515,10 @@ let () =
       ("sequence", (sequence source other), difference);
       ("infix operator", (infix source other), sum);
       ("power operator", (power source), positives);
+      ("pipeline into a branch", (pipeline ~own:true source other),
+        [|(-1.);6.;(-11.);20.|]);
+      ("pipeline into the other branch", (pipeline ~own:false source other),
+        difference);
       ("escaped head", (escaped_head source other), difference);
       ("name from an open", (name_from_open source other), sum);
       ("let, then an open", (let_then_open source other), difference);

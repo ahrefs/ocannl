@@ -1634,11 +1634,6 @@ let refuse_own_operator ~loc name =
              called"
             name name))
 
-(* Whether the [O] of a DSL binds [name], for a name in the tables of [%cd]. *)
-let bound_by_dsl_o name =
-  Hashtbl.mem operators name || Ppx_op.is_op_primitive name
-  || List.mem dsl_function_names name ~equal:String.equal
-
 let process_assignment ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope = function
   | Set_vec { lhs; op; rhs; projections } ->
       process_vec_unop ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~lhs ~vec_un_op:op ~rhs

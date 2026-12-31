@@ -8,7 +8,7 @@ let transform_dsl_binding ~loc ~dsl_name binding =
     let vbs, result =
       Ppx_op.translate ~dsl_name ~bind_vbs_under_open:false
       @@ add_module_qualifier_to_applied_function ~module_name:dsl_name ~before_translation:true
-           ~is_primitive:Ppx_op.is_op_primitive
+           ~is_primitive:is_op_primitive
       @@ mark_own_names expr
     in
     if List.is_empty vbs then result
