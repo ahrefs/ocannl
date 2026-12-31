@@ -214,10 +214,22 @@ let%cd assign_under_ntdsl ~pow:( **. ) dst a =
   ~~("assign_under_ntdsl";
      NTDSL.O.(dst =: a **. 2.0))
 
-(* An [open] of a DSL's operators chooses the DSL of the einsum operators under it. *)
+(* An [open] of a DSL's operators chooses the DSL of the operators that the PPX qualifies. *)
 let%op under_ntdsl a = NTDSL.O.(a ++ "i => i")
 let%op under_tdsl a = NTDSL.O.(TDSL.O.(a ++ "i => i"))
 let%op stack_under_ntdsl a = NTDSL.O.[ a; a ]
+let%op power_under_ntdsl x = x *. NTDSL.O.(x **. 2.0)
+
+(* [relu] uses the [open], so no warning would tell that the power does not (gh-ocannl-3253). *)
+let%op power_or_relu_under_ntdsl x = x *. NTDSL.O.(if true then x **. 2 else relu x)
+let%op power_or_relu x = x *. if true then x **. 2 else relu x
+let%op power_under_tdsl x = x *. NTDSL.O.(TDSL.O.(x **. 2.0))
+
+(* The module path of the [open] may be longer than the generated one. *)
+let%op power_initializer_under_ntdsl a () = { w = Ocannl.Nn_blocks.DSL_modules.NTDSL.O.(a **. 2.0) }
+let%cd cd_power a = a **. 2.0
+let%cd cd_power_under_tdsl a = TDSL.O.(a **. 2.0)
+let%cd cd_integer_power_under_tdsl a = TDSL.O.(a **. 2)
 
 [%%extend_dsls
 let ext_other_power a =
@@ -318,6 +330,9 @@ let () =
       ( "++ in an initializer, beside a parameter einsum1",
         beside_before_unit ~einsum1:relu_einsum1 source (),
         negated );
+      ( "**. under an open, in an initializer",
+        power_initializer_under_ntdsl source (),
+        [| 4.; 16.; 64.; 256. |] );
     ]
   in
   let tdsl =
@@ -367,6 +382,30 @@ let () =
     (not (differentiable (stack_under_ntdsl leaf)));
   Verdict.Claims.p "the innermost open chooses: TDSL.O.(a ++ spec) takes one"
     (differentiable (under_tdsl leaf));
+  Verdict.Claims.p "%cd: a **. 2.0 takes no gradient" (not (differentiable (cd_power leaf)));
+  Verdict.Claims.p "%cd: TDSL.O.(a **. 2.0) takes one" (differentiable (cd_power_under_tdsl leaf));
+  Verdict.Claims.p "%cd: TDSL.O.(a **. 2) takes one"
+    (differentiable (cd_integer_power_under_tdsl leaf));
+  (* At x = 3 and -2, [x *. (x **. 2)] has the slope 3x², and x² where the power is cut. *)
+  let slope_is what f expected =
+    let x = Tensor.term_init [| 3.; -2. |] ~output_dims:[ 2 ] ~grad_spec:Require_grad () in
+    let grad = (Option.get x.Tensor.diff).grad in
+    let ctx, routine =
+      Train.to_routine
+        ~requests:[ (grad, Observe) ]
+        (Context.cpu ()) Ir.Indexing.Empty
+        (Train.grad_update (TDSL.O.einsum1 "i => 0" (f x)))
+    in
+    Train.run ctx routine;
+    Verdict.Claims.pf "the gradient of %s" what
+      (Array.for_all2 Float.equal (Context.get_values ctx grad) expected)
+  in
+  let whole = [| 27.; 12. |] and cut = [| 9.; 4. |] in
+  slope_is "x *. NTDSL.O.(x **. 2.0) has nothing from the power" power_under_ntdsl cut;
+  slope_is "the power beside a relu under NTDSL.O has nothing from the power"
+    power_or_relu_under_ntdsl cut;
+  slope_is "the same expression without NTDSL.O has the power's" power_or_relu whole;
+  slope_is "the power under NTDSL.O.(TDSL.O.(...)) has the power's" power_under_tdsl whole;
   let assigns ctx what assign expected =
     let dst = NTDSL.term ~label:[ "dst" ] () in
     let ctx, routine =

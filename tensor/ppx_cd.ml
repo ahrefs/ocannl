@@ -1901,11 +1901,17 @@ let translate ?ident_label (expr : expression) : result =
         {
           res1 with
           typ = Tensor;
-          expr = [%expr NTDSL.O.( **. ) [%e res1.expr] (Stdlib.Float.of_int [%e i])];
+          expr =
+            [%expr
+              [%e power_head ~loc ~dsl_name:"NTDSL"] [%e res1.expr] (Stdlib.Float.of_int [%e i])];
         }
     | [%expr [%e? expr1] **. [%e? expr2]] ->
         let res1 = loop ~proj_in_scope expr1 in
-        { res1 with typ = Tensor; expr = [%expr NTDSL.O.( **. ) [%e res1.expr] [%e expr2]] }
+        {
+          res1 with
+          typ = Tensor;
+          expr = [%expr [%e power_head ~loc ~dsl_name:"NTDSL"] [%e res1.expr] [%e expr2]];
+        }
     | _ when Option.is_some (recognize_einsum expr) -> (
         let form = Option.value_exn (recognize_einsum expr) in
         let capture_vbs, capture_dims = einsum_captures ~loc form in
