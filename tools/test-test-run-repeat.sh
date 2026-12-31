@@ -16,7 +16,7 @@
 # were when it was one file, so a member's are not consecutive.
 # affected-reads: tools/replay-rules.py tools/action-durations.py tools/dune_trace_csexp.py tools/dune_sexp.py
 #
-# Groups: #repeat (9-25, 38, 83, 85-85e, 84), #hermetic (70).
+# Groups: #repeat (9-25, 38, 83, 85-85e, 84-84c), #hermetic (70).
 #
 # Legs:
 #   9. `repeat` forces and preserves three identical dune runs while holding the
@@ -59,6 +59,14 @@
 #      and one closing the replay's inherited descriptors that the escaped
 #      child then goes unseen. Its tests see no step directory either: the
 #      environment it compares leaves out none of the runner's own variables.
+# 84b. `repeat --direct --load N` (gh-ocannl-2604) is refused past the slot's
+#      share of the CPUs, naming it, and without --direct, a count or a value.
+# 84c. its load, against a real dune: the stated workers are busy during every
+#      iteration and none during the build phase, and none is left after a green
+#      set, a red one, a TERM and a SIGKILL of the coordinator; the record names
+#      them, each gaining CPU time; a set that lost one is LOAD LOST. Controls:
+#      workers that do not watch their parent outlive the SIGKILL, sleeping ones
+#      are not busy, and the harness's deadline ends a set whose coordinator is late.
 #  85 sits after leg 83 (not applicable off Linux, gh-ocannl-1930: the
 #      stand-in is a Linux facility, and so is the PID 1 it stands in for;
 #      85b checks the kernel probe, 85c checks missing-capability diagnostics,
@@ -1197,5 +1205,290 @@ ML
 fi
 }
 harness_leg_run '84: repeat --direct builds once and replays the rules #repeat' leg_84
+
+# ---------------------------------------------------------------------------
+# Leg 84b: what --load refuses (gh-ocannl-2604)
+# ---------------------------------------------------------------------------
+leg_84b() {
+local cpus detail='' probe held want args
+cpus=$(getconf _NPROCESSORS_ONLN)
+# HELD|WANT|ARGV: the slot marker, words of the refusal, and the command.
+for probe in "fakebox 2 1 cpu|share of the box, $cpus ($cpus CPUs over 1 slots, in slot 2 of fakebox (cpu))|--direct --load $((cpus + 1)) 2 @x/runtest-a" \
+             "fakebox 2 $cpus cpu|share of the box, 1 (|--direct --load=2 2 @x/runtest-a" \
+             "fakebox 2 $((cpus * 2)) cpu|share of the box, 1 (|--direct --load=2 2 @x/runtest-a" \
+             "|share of the box, $cpus ($cpus CPUs, in no fleet slot)|--direct --load $((cpus + 1)) 2 @x/runtest-a" \
+             "fakebox|cannot read the slot's share|--direct --load 1 2 @x/runtest-a" \
+             "|--load is an option of repeat --direct|--load 1 2 build @cheap" \
+             "|there is no --load|--direct --load-low 2 @x/runtest-a" \
+             "|must be a positive integer|--direct --load 0 2 @x/runtest-a" \
+             "|must be a positive integer|--direct --load two 2 @x/runtest-a" \
+             "|--load requires a number of CPUs|--direct --load= 2 @x/runtest-a" \
+             "|--load-low is a flag and takes no value|--direct --load 1 --load-low=5 2 @x/runtest-a" \
+             "|--load belongs before the dune arguments|--direct 2 @x/runtest-a --load 1"; do
+  held=${probe%%|*} args=${probe##*|} want=${probe#*|} want=${want%|*}
+  # shellcheck disable=SC2086 # the probe's operands, split on purpose
+  FLEET_SLOT_HELD=$held argv_probe load-refused repeat $args
+  { [ "$argv_rc" = 2 ] && [ -z "$argv_calls" ] && grep -qF -- "$want" <<<"$argv_err"; } || {
+    detail="slot '$held', repeat $args: exit $argv_rc (want 2, '$want'); dune calls: ${argv_calls:-<none>}; stderr: $argv_err"
+    break; }
+done
+report "$([ -z "$detail" ] && echo 0 || echo 1)" \
+  "repeat --load: past the slot's share, without --direct or malformed, it is refused before dune" "$detail"
+}
+harness_leg_run '84b: repeat --load refuses more than the slot'\''s share #repeat' leg_84b
+
+# ---------------------------------------------------------------------------
+# Leg 84c: the load runs while the repetitions do, and never after (gh-ocannl-2604)
+# ---------------------------------------------------------------------------
+# The census reads the process table for workers whose argv names this leg's runs
+# directory, from inside each run of the test and after each set, so it depends on
+# neither the runner's own record nor its idea of what it started. It only observes: no
+# signal is aimed at a pid it printed. A worker that must go early, or outlive its
+# coordinator, is a mutant's, and a file of this fixture's (under LOAD_PREFIX) ends it.
+load_dead() { case $(pstate "$1") in '' | Z) return 0 ;; *) return 1 ;; esac; }
+load_root_with() { # NAME AWK: load_mroot, a copy of the fixture with that mutant of repeat-steps.sh; 1 with cut_why
+  load_mroot=$TMP/load-repo-$1
+  cp -R "$load_root" "$load_mroot" || { cut_why="cp: $load_mroot"; return 1; }
+  cut_mutant repeat-steps.sh "${SRC%/*}/repeat-steps.sh" "$load_mroot/tools/repeat-steps.sh" awk "$2"
+}
+load_start() { # TAG MODE ROOT OPTION...: a set of two iterations, the leg's active repeat (cleanup_fixture)
+  local tag=$1 mode=$2 root=$3
+  shift 3
+  (cd "$root" && exec env PATH="$(dirname "$harness_dune"):$PATH" FLEET_SLOT_HELD="fakebox 1 1 cpu" \
+    LOAD_PREFIX="$TMP/load-$tag" LOAD_MODE="$mode" LOAD_TAG="$tag" LOAD_N="$load_n" \
+    LOAD_CENSUS="$TMP/load-census.sh" OCANNL_TOOL_TEST_RUNS="$TMP/load-runs-$tag" \
+    "${BASH:-bash}" tools/test-run.sh repeat --direct --load "$load_n" "$@" 2 @t/runtest-l) \
+    </dev/null >"$TMP/load-$tag.out" 2>&1 &
+  repeat_pid=$!
+}
+load_finish() { # TAG [POLLS]: load_rc, load_dir, load_seen (the census of each run of the test); bounded
+  harness_wait_child "$repeat_pid" load_dead "repeat --load: the $1 set ends within its deadline (real dune)" "${2:-2400}"
+  load_rc=$harness_child_rc repeat_pid=
+  load_dir=$(ls -d "$TMP/load-runs-$1"/2*/ 2>/dev/null | head -n 1)
+  load_dir=${load_dir%/}
+  load_seen=$(tr '\n' ' ' <"$TMP/load-$1.seen" 2>/dev/null)
+}
+load_left() { bash "$TMP/load-census.sh" "$1" | grep -c .; }
+load_falls_to() { # TAG COUNT: 0 iff the census says COUNT within 15 seconds
+  local i
+  for ((i = 0; i < 60; i++)); do
+    [ "$(load_left "$1")" != "$2" ] || return 0
+    sleep 0.25
+  done
+  return 1
+}
+load_released() { # TAG ROOT: a killed set's orphans finish and give the lock back
+  local i
+  : >"$TMP/load-$1.release"
+  for ((i = 0; i < 120; i++)); do
+    (cd "$2" && OCANNL_TOOL_TEST_RUNS="$TMP/load-runs-$1" "${BASH:-bash}" tools/test-run.sh idle >/dev/null 2>&1) && return 0
+    sleep 0.25
+  done
+  return 1
+}
+load_seconds() { # TAG: `PID SECONDS` of CPU time per worker
+  local pids
+  pids=$(bash "$TMP/load-census.sh" "$1" | paste -s -d, -)
+  [ -z "$pids" ] || ps -o pid= -o time= -p "$pids" |
+    awk '{ n = split($2, part, ":"); t = 0; for (i = 1; i <= n; i++) t = t * 60 + part[i]; print $1, t }'
+}
+load_busy() { # TAG POLLS: 0 iff each worker gains a second of CPU time within POLLS quarter-seconds
+  local first i
+  first=$(load_seconds "$1")
+  for ((i = 0; i < $2; i++)); do
+    sleep 0.25
+    { printf '%s\n' "$first"; echo now; load_seconds "$1"; } | awk -v want="$load_n" '
+      $1 == "now" { now = 1; next }
+      !now { if (NF == 2) { was[$1] = $2; n++ }; next }
+      ($1 in was) && $2 - was[$1] >= 1 { gained++ }
+      END { exit !(n == want && gained == n) }' && return 0
+  done
+  return 1
+}
+leg_84c() {
+load_label="repeat --load: the stated workers run during the iterations and none is left after a green, red, cancelled or killed set (real dune)"
+load_lost_label="repeat --load: a set that lost a worker is LOAD LOST, not identical (real dune)"
+load_nc_label="negative control: workers that do not watch their parent outlive its SIGKILL (real dune)"
+load_idle_label="negative control: workers that sleep between looks at their parent are not busy (real dune)"
+load_late_label="negative control: a set whose coordinator is late to kill its workers is ended by the harness's deadline (real dune)"
+if ! harness_real_dune || ! command -v python3 >/dev/null 2>&1; then
+  local label
+  for label in "$load_label" "$load_lost_label" "$load_nc_label" "$load_idle_label" "$load_late_label"; do
+    skip "$label" "${harness_dune_absent:-no python3 on PATH}"
+  done
+  return
+fi
+local load_n=2 load_detail='' load_rc load_dir load_seen load_mroot tag n
+# harness_wait_child would read every child as dead where the state reader says nothing.
+[ -n "$(pstate "$$")" ] || { report 1 "$load_label" "no process-state reader on this host"; return; }
+[ "$(getconf _NPROCESSORS_ONLN)" -ge 2 ] || load_n=1
+load_root=$TMP/load-repo
+mkdir -p "$load_root/tools" "$load_root/scripts" "$load_root/t"
+cp "$SRC" "$load_root/tools/test-run.sh"
+stage_sourced "$load_root" || { harness_abandon "$stage_error"; return; }
+stage_tool_script "$load_root" action-durations.sh || { harness_abandon "$stage_error"; return; }
+stage_tool_script "$load_root" replay-rules.sh || { harness_abandon "$stage_error"; return; }
+printf '(lang dune 3.20)\n' >"$load_root/dune-project"
+cat >"$load_root/t/dune" <<'DUNE'
+(rule (target l.actual) (action (with-stdout-to l.actual (run bash %{dep:probe.sh}))))
+(rule (alias runtest-l) (action (diff l.actual l.actual)))
+DUNE
+# TMP's own name is in the match: a harness running beside this one has workers too.
+cat >"$TMP/load-census.sh" <<CENSUS
+# TAG: the pids of the load workers of this harness's set whose runs directory is load-runs-TAG
+ps -A -ww -o pid= -o args= | grep 'repeat-load [0-9][0-9]* ' |
+  awk -v runs="/${TMP##*/}/load-runs-\$1/" 'index(\$0, runs) { print \$1 }'
+CENSUS
+# Its first run is the build phase's. It polls for the count it wants, since it cannot know
+# when the last worker's perl has started.
+cat >"$load_root/t/probe.sh" <<'PROBE'
+echo run >>"$LOAD_PREFIX.runs"
+n=$(grep -c . "$LOAD_PREFIX.runs")
+want=$LOAD_N
+[ "$n" -gt 1 ] || want=0
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  seen=$(bash "$LOAD_CENSUS" "$LOAD_TAG" | grep -c .)
+  [ "$seen" != "$want" ] || break
+  sleep 0.25
+done
+echo "$seen" >>"$LOAD_PREFIX.seen"
+if [ "$n" -gt 1 ]; then
+  case $LOAD_MODE in
+    fail) exit 3 ;;
+    hold)
+      : >"$LOAD_PREFIX.ready"
+      i=0
+      while [ ! -e "$LOAD_PREFIX.release" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done ;;
+  esac
+fi
+echo probed
+PROBE
+
+load_start green plain "$load_root" --load-low
+load_finish green
+n=$(load_left green)
+{ [ "$load_rc" = 0 ] && [ "$n" = 0 ] && [ "$load_seen" = "0 $load_n $load_n " ] &&
+  grep -q '^repeat result: IDENTICAL' "$TMP/load-green.out" &&
+  grep -q "^repeat: load: $load_n busy worker(s) at low (nice 19) priority" "$load_dir/load" &&
+  grep -q "^repeat: load: $load_n of $load_n worker(s) ran until the repetitions ended; load average" "$load_dir/load" &&
+  [ "$(awk '$2 == 19 && NF == 3' "$load_dir/load" | grep -c .)" = "$load_n" ] &&
+  grep -qF "$(tail -n 1 "$load_dir/load")" "$load_dir/log"; } ||
+  load_detail="green: exit $load_rc, $n left, census per run: $load_seen; record: $(cat "$load_dir/load" 2>&1); output: $(cat "$TMP/load-green.out")"
+if [ -z "$load_detail" ]; then
+  load_start red fail "$load_root"
+  load_finish red
+  n=$(load_left red)
+  { [ "$load_rc" != 0 ] && [ "$n" = 0 ] && [ "$load_seen" = "0 $load_n $load_n " ] &&
+    grep -q "at the caller's priority" "$load_dir/load"; } ||
+    load_detail="red: exit $load_rc, $n left, census per run: $load_seen; output: $(cat "$TMP/load-red.out")"
+fi
+for tag in TERM KILL; do
+  [ -z "$load_detail" ] || break
+  load_start "$tag" hold "$load_root"
+  if ! await_fixture_ready "$TMP/load-$tag.ready" 900; then
+    load_detail="$tag: the first iteration was never reached: $(cat "$TMP/load-$tag.out")"
+    kill -TERM "$repeat_pid" 2>/dev/null
+  else
+    [ "$tag" != TERM ] || load_busy "$tag" 120 || load_detail="$tag: a worker gained no second of CPU time in 30: $(load_seconds "$tag")"
+    kill "-$tag" "$repeat_pid"
+  fi
+  load_finish "$tag"
+  # Only a set that could not reap its workers is given time for them to notice.
+  [ "$tag" != KILL ] || load_falls_to "$tag" 0
+  n=$(load_left "$tag")
+  load_released "$tag" "$load_root" || load_detail="${load_detail:+$load_detail; }$tag: the set's orphans kept the worktree lock"
+  [ -n "$load_detail" ] ||
+    { [ "$load_rc" = "$([ "$tag" = TERM ] && echo 143 || echo 137)" ] && [ "$n" = 0 ] && [ "$load_seen" = "0 $load_n " ]; } ||
+    load_detail="$tag: exit $load_rc, $n left, census per run: $load_seen; output: $(cat "$TMP/load-$tag.out")"
+done
+report "$([ -z "$load_detail" ] && echo 0 || echo 1)" "$load_label" "$load_detail"
+
+# One worker leaves early: whichever unlinks the file, and unlink succeeds once.
+if ! load_root_with lost '{ sub(/getppid\(\) == \$parent/, "getppid() == $parent \\&\\& !unlink(\"$ENV{LOAD_PREFIX}.end-one\")"); print }'; then
+  report 1 "$load_lost_label" "the mutant was not made: $cut_why"
+else
+  load_start lost hold "$load_mroot"
+  if await_fixture_ready "$TMP/load-lost.ready" 900; then
+    : >"$TMP/load-lost.end-one"
+    load_falls_to lost $((load_n - 1))
+  fi
+  : >"$TMP/load-lost.release"
+  load_finish lost
+  n=$(load_left lost)
+  if [ "$load_rc" = 1 ] && [ "$n" = 0 ] && grep -q "^repeat result: LOAD LOST -- .* 1 of the $load_n load worker" "$TMP/load-lost.out"; then
+    report 0 "$load_lost_label"
+  else
+    report 1 "$load_lost_label" "exit $load_rc, $n left: $(cat "$TMP/load-lost.out")"
+  fi
+fi
+
+# The clock is for this harness's own death: its mutant must not be the leftover it tests for.
+if ! load_root_with orphans '{ sub(/getppid\(\) == \$parent/, "!-e \"$ENV{LOAD_PREFIX}.end-all\" \\&\\& time() - $^T < 90"); print }'; then
+  report 1 "$load_nc_label" "the mutant was not made: $cut_why"
+else
+  load_start orphans hold "$load_mroot"
+  if await_fixture_ready "$TMP/load-orphans.ready" 900; then kill -KILL "$repeat_pid"; else kill -TERM "$repeat_pid"; fi
+  load_finish orphans
+  sleep 2
+  n=$(load_left orphans)
+  : >"$TMP/load-orphans.end-all"
+  load_released orphans "$load_mroot"
+  if [ "$load_rc" = 137 ] && [ "$n" = "$load_n" ] && load_falls_to orphans 0; then
+    report 0 "$load_nc_label"
+  else
+    report 1 "$load_nc_label" "exit $load_rc, $n left (want $load_n), $(load_left orphans) after their release: $(cat "$TMP/load-orphans.out")"
+  fi
+fi
+
+if ! load_root_with idle '{ sub(/\$x = \(.* for 1 \.\. 200_000/, "select(undef, undef, undef, 0.05)"); print }'; then
+  report 1 "$load_idle_label" "the mutant was not made: $cut_why"
+else
+  load_start idle hold "$load_mroot"
+  n=
+  if await_fixture_ready "$TMP/load-idle.ready" 900; then
+    n=$(load_left idle)
+    ! load_busy idle 16 || n="$n, all busy"
+  fi
+  : >"$TMP/load-idle.release"
+  load_finish idle
+  if [ "$load_rc" = 0 ] && [ "$n" = "$load_n" ]; then
+    report 0 "$load_idle_label"
+  else
+    report 1 "$load_idle_label" "exit $load_rc, workers: ${n:-never ready}: $(cat "$TMP/load-idle.out")"
+  fi
+fi
+
+# Late, not never: were load_finish to lose its deadline, this set would still end, without the
+# deadline's FAIL, and the control would be red rather than hang.
+if ! load_root_with late '{ sub(/kill -KILL "\$\{left\[@\]\}"/, "{ sleep 20; &; }"); print }'; then
+  report 1 "$load_late_label" "the mutant was not made: $cut_why"
+else
+  load_start late plain "$load_mroot"
+  tag=
+  for ((n = 0; n < 900; n++)); do
+    ! grep -q '^repeat: iteration 2/2 exit ' "$TMP/load-late.out" || { tag=iterated; break; }
+    ! load_dead "$repeat_pid" || break
+    sleep 0.1
+  done
+  if [ -z "$tag" ]; then
+    load_finish late
+    report 1 "$load_late_label" "the iterations never completed: $(cat "$TMP/load-late.out")"
+  else
+    n=$(load_left late)
+    # The deadline's own FAIL is the evidence here, not a verdict: taken back once read.
+    local before=$failures
+    load_finish late 40 >"$TMP/load-late.deadline"
+    tag=$((failures - before)) failures=$before
+    if [ "$tag" = 1 ] && [ "$load_rc" = 137 ] && [ "$n" = "$load_n" ] &&
+       grep -qxF "FAIL  repeat --load: the late set ends within its deadline (real dune)" "$TMP/load-late.deadline" &&
+       load_falls_to late 0; then
+      report 0 "$load_late_label"
+    else
+      report 1 "$load_late_label" "exit $load_rc (want 137), $tag deadline failure(s) (want 1), $n worker(s) (want $load_n), $(load_left late) after: $(cat "$TMP/load-late.deadline" "$TMP/load-late.out")"
+    fi
+  fi
+fi
+}
+harness_leg_run '84c: repeat --load runs with the repetitions and ends with them #repeat' leg_84c
 
 test_run_close

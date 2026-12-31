@@ -350,7 +350,7 @@ real_dune_legs() {
   printf '%s\t%s\n' tools/test-test-run-aliases.sh '^(89|107|120):'
   printf '%s\t%s\n' tools/test-test-run-digest.sh '^36d:'
   printf '%s\t%s\n' tools/test-test-run-actions.sh '^(80b|80c|92b):'
-  printf '%s\t%s\n' tools/test-test-run-repeat.sh '^84:'
+  printf '%s\t%s\n' tools/test-test-run-repeat.sh '^(84|84c):'
   printf '%s\t%s\n' tools/test-test-run-bisect.sh '^(79|121):'
   printf '%s\t%s\n' tools/test-merge-build-check-compile.sh '#compile-output|#compile-only-real'
 }

@@ -11,9 +11,76 @@
 #
 # Globals read: OCANNL_TOOL_TEST_CAP, OCANNL_TOOL_PER_TEST_CAP, BASH,
 # runner_root, DUNE, run_dir, supervisor_perl, test_cap_watch, opt_value,
-# opt_shift, targets_spliced, fresh_aliases, fresh_jobs.
+# opt_shift, targets_spliced, fresh_aliases, fresh_jobs, FLEET_SLOT_HELD.
 # Globals written: cap, cap_default, test_cap, and repeat-local coordinator
 # state, plus signal/EXIT traps (`repeat_signal`, `repeat_exit`).
+
+# The synthetic load of `repeat --direct --load N` (gh-ocannl-2604): N workers, each a
+# single-threaded arithmetic loop, direct children of the coordinator. A worker goes on only
+# while the coordinator is its parent, so the kernel ends the load with the coordinator
+# however that dies, a SIGKILL included; repeat_load_stop is the ordinary end, and the one
+# that records what ran. No worker holds the worktree lock (fd 9) or the caller's streams.
+# The marker and the run directory in its argv name it in a process listing.
+repeat_load_worker='my $parent = $ARGV[1]; my $x = 1; while (getppid() == $parent) { $x = ($x * 1103515245 + 12345) % 2147483648 for 1 .. 200_000 }'
+
+# The most CPUs a load may keep busy: this box's, divided evenly over the correctness slots of
+# the fleet slot this set runs in (`execution slot` exports `<box> <slot> <slots> <kind>`), or
+# all of them outside a slot.
+repeat_load_share() { # sets load_share, load_share_why
+  local cpus box slot slots kind
+  cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null)
+  case $cpus in '' | 0* | *[!0-9]*) die "repeat --load: cannot read this box's CPU count (getconf _NPROCESSORS_ONLN)" ;; esac
+  load_share=$cpus load_share_why="$cpus CPUs, in no fleet slot"
+  [ -n "${FLEET_SLOT_HELD:-}" ] || return 0
+  read -r box slot slots kind <<<"$FLEET_SLOT_HELD"
+  case $slots in '' | 0* | *[!0-9]*) die "repeat --load: cannot read the slot's share from FLEET_SLOT_HELD='$FLEET_SLOT_HELD'" ;; esac
+  load_share=$(( cpus / slots ))
+  [ "$load_share" -ge 1 ] || load_share=1
+  load_share_why="$cpus CPUs over $slots slots, in slot $slot of $box${kind:+ ($kind)}"
+}
+
+repeat_load_average() { uptime | sed 's/.*load average[s]*: *//'; }
+
+repeat_load_start() {
+  local n niceness=()
+  [ "$load_low" = 0 ] || niceness=(nice -n 19)
+  for ((n = 0; n < load; n++)); do
+    ${niceness[@]+"${niceness[@]}"} perl -e "$repeat_load_worker" repeat-load "$$" "$run_dir" \
+      </dev/null >/dev/null 2>&1 9>&- &
+    repeat_load_pids+=("$!")
+  done
+  { printf 'repeat: load: %s busy worker(s) at %s priority, of a share of %s (%s); load average %s\n' \
+      "$load" "$([ "$load_low" = 1 ] && printf 'low (nice 19)' || printf 'the caller'\''s')" \
+      "$load_share" "$load_share_why" "$(repeat_load_average)" >"$run_dir/load" &&
+    tee -a "$run_dir/log" <"$run_dir/load"; } || die "cannot record the load in $run_dir"
+}
+
+# Idempotent: the coordinator's EXIT trap calls it again. A worker that ended before it was
+# asked to is counted in repeat_load_lost and never signalled, since its pid may be another
+# process's by now: the job table, not the pid, says which are left.
+repeat_load_stop() {
+  local pid running left=() record
+  [ ${#repeat_load_pids[@]} -gt 0 ] || return 0
+  running=$(trap '' INT TERM HUP; jobs -pr; jobs -ps)
+  for pid in "${repeat_load_pids[@]}"; do
+    case $'\n'"$running"$'\n' in *$'\n'"$pid"$'\n'*) left+=("$pid") ;; esac
+  done
+  repeat_load_lost=$(( ${#repeat_load_pids[@]} - ${#left[@]} ))
+  record=$(
+    printf 'repeat: load: %s of %s worker(s) ran until the repetitions ended; load average %s\n' \
+      "${#left[@]}" "${#repeat_load_pids[@]}" "$(repeat_load_average)"
+    [ ${#left[@]} = 0 ] || {
+      printf 'repeat: load: pid, nice, CPU time of each:\n'
+      ps -o pid= -o nice= -o time= -p "$(IFS=,; printf '%s' "${left[*]}")"
+    })
+  # KILL, since a worker has nothing to clean up and a stopped one must go too; bash's notice
+  # of each death is not the set's output.
+  { [ ${#left[@]} = 0 ] || kill -KILL "${left[@]}"
+    for pid in "${repeat_load_pids[@]}"; do wait_child "$pid"; done; } 2>/dev/null
+  repeat_load_pids=()
+  printf '%s\n' "$record" >>"$run_dir/load"
+  printf '%s\n' "$record" | tee -a "$run_dir/log"
+}
 
 repeat_main() {
   cap=${OCANNL_TOOL_TEST_CAP:-3600}
@@ -22,6 +89,8 @@ repeat_main() {
   test_cap=${OCANNL_TOOL_PER_TEST_CAP:-}
   alone=0
   direct=0
+  load=
+  load_low=0
   targets_files=()
   while [ $# -gt 0 ]; do
     case $1 in
@@ -29,6 +98,8 @@ repeat_main() {
       --test-cap | --test-cap=*) opt_value "a value" "$@"; test_cap=$opt_value; shift "$opt_shift" ;;
       --alone | --alone=*) opt_flag "$1"; alone=1; shift ;;
       --direct | --direct=*) opt_flag "$1"; direct=1; shift ;;
+      --load | --load=*) opt_value "a number of CPUs" "$@"; load=$opt_value; shift "$opt_shift" ;;
+      --load-low | --load-low=*) opt_flag "$1"; load_low=1; shift ;;
       --targets-file | --targets-file=*)
         opt_value "a file" "$@"
         targets_files+=("$opt_value")
@@ -38,12 +109,24 @@ repeat_main() {
       # Before the count, an option repeat does not take: read as the count,
       # it was refused as one that is not an integer, naming neither.
       -*) die "repeat: unknown option $1
-  usage: tools/test-run.sh repeat [--cap N] [--test-cap N] [--alone] [--direct] [--targets-file FILE]... N [DUNE ARGS...]" ;;
+  usage: tools/test-run.sh repeat [--cap N] [--test-cap N] [--alone] [--direct [--load N [--load-low]]] [--targets-file FILE]... N [DUNE ARGS...]" ;;
       *) break ;;
     esac
   done
   normalize_cap
   [ -z "$test_cap" ] || normalize_cap test_cap --test-cap
+  if [ -n "$load" ]; then
+    [ "$direct" = 1 ] || die "--load is an option of repeat --direct: a plain repeat rebuilds in every iteration"
+    case $load in *[!0-9]*) die "--load must be a positive integer of CPUs to keep busy" ;; esac
+    [ ${#load} -le 6 ] || die "--load too large (max 6 digits)"
+    load=$(( 10#$load ))
+    [ "$load" -ge 1 ] || die "--load must be a positive integer of CPUs to keep busy"
+    repeat_load_share
+    [ "$load" -le "$load_share" ] ||
+      die "--load $load is more than this set's share of the box, $load_share ($load_share_why)"
+  elif [ "$load_low" = 1 ]; then
+    die "--load-low says how --load N runs, and there is no --load"
+  fi
   [ $# -gt 0 ] || die "repeat requires a count of at least 2"
   repeats=$1
   shift
@@ -101,6 +184,8 @@ repeat_main() {
   completed=0
   first_nonzero=0
   repeat_refused=
+  repeat_load_pids=()
+  repeat_load_lost=0
   repeat_signal() {
     repeat_cancelled=$1
     [ -n "$repeat_sup" ] && kill "-$1" "$repeat_sup" 2>/dev/null
@@ -121,6 +206,7 @@ repeat_main() {
     # another terminal/group signal here so finish_run's children inherit
     # that disposition and the atomic exit file cannot be interrupted.
     trap '' INT TERM HUP
+    repeat_load_stop
     if [ -n "$repeat_cancelled" ]; then
       if [ "$first_nonzero" != 0 ]; then
         rc=$first_nonzero
@@ -503,6 +589,8 @@ repeat_main() {
     # known to be cancelled, then recheck immediately after starting the
     # supervisor to close the unavoidable signal-between-commands window.
     [ -z "$repeat_cancelled" ] || break
+    # From the first iteration on: the build phase and the plan are no repetitions.
+    [ -z "$load" ] || [ "$i" != 1 ] || repeat_load_start
     if [ "$direct" = 1 ]; then repeat_iter_cmd "$iter" replay; else repeat_iter_cmd "$iter" clean; fi
     repeat_launch "$iter" "iteration $i"
     iter_rc=$step_rc
@@ -548,6 +636,7 @@ repeat_main() {
     [ -z "$repeat_cancelled" ] || break
     i=$(( i + 1 ))
   done
+  repeat_load_stop
   # The isolated build tree can be very large (a training target pulls most
   # of the library graph). Only the diagnostic streams and pairwise diffs are
   # promised artifacts, so remove this exact generated child before keeping
@@ -655,6 +744,10 @@ repeat_main() {
     [ "$final_rc" != 0 ] || final_rc=1
   elif [ "$replay_witness" = differing ]; then
     repeat_result="REPLAY DIVERGED -- every replay agreed, but not with dune's own run of the same rules ($run_dir/diffs/build-1.outputs): the replay did not reproduce the rules' conditions; repeat it without --direct"
+    final_rc=$first_nonzero
+    [ "$final_rc" != 0 ] || final_rc=1
+  elif [ "$repeat_load_lost" != 0 ]; then
+    repeat_result="LOAD LOST -- the iterations agreed, but $repeat_load_lost of the $load load worker(s) ended before they did: this set did not run under the load it states"
     final_rc=$first_nonzero
     [ "$final_rc" != 0 ] || final_rc=1
   elif [ "$stderr_only" -gt 0 ]; then
