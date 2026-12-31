@@ -766,3 +766,13 @@
   (per_module
    ((pps ppx_ocannl)
     test_shadowed_helpers))))
+
+; What the qualifier of an initializer does in each form its result can sit in (gh-ocannl-3218).
+
+(test
+ ; ocannl-backend: none -- expands source strings and reads the names in them; nothing is compiled.
+ (name test_initializer_result_forms)
+ (package neural_nets_lib)
+ (modules test_initializer_result_forms)
+ (deps ocannl_config)
+ (libraries base stdio ppxlib ppx_ocannl arrayjit.verdict))

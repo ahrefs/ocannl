@@ -523,6 +523,58 @@ let my_init () = NTDSL.uniform ()
 
 (* An arm is not the place where every name is prefixed: the user's function needs no escape. *)
 let user_function_arms k = [%op { w = (match k with 0 -> my_init () | _ -> uniform ()) }]
+
+(* The same rule holds in the forms that were once left as written: the DSL's functions did not
+   type-check there, and the user's did. *)
+let dsl_under_exception flag =
+  [%op
+    {
+      w =
+        (let exception E in
+         try if flag then raise E else uniform () with E -> uniform1 ());
+    }]
+
+let dsl_under_module a =
+  [%op
+    {
+      w =
+        (let module M = NTDSL.O in
+         neg (M.relu a));
+    }]
+
+(* The operator takes a tensor from its body and returns the initializer. *)
+let converting_binding_operator k a =
+  let ( let* ) x f = NTDSL.neg (f x) in
+  [%op
+    {
+      w =
+        (let* x = a in
+         relu x);
+    }
+    + {
+        v =
+          (match k with
+          | 0 ->
+              let* x = a in
+              relu x
+          | _ ->
+              let* _ = a in
+              !%5L);
+      }]
+
+let dsl_under_constraint k a = [%op { w = (match k with 0 -> (neg a : _) | _ -> uniform ()) }]
+
+let user_function_wrapped a =
+  let my_neg a = NTDSL.neg a in
+  let ( let* ) x f = f x in
+  [%op
+    {
+      w =
+        (let* x = a in
+         let module M = NTDSL.O in
+         (my_neg (M.relu x) : _));
+    }]
+
 let constrained_uniform () = [%op { w = (uniform () : _) }]
 let constrained_uniform_head () = [%op { w = ((uniform : _) () : Tensor.op_fun) }]
 let constrained_stretch a = [%op { w = (stretch a : _) }]
@@ -559,6 +611,11 @@ let _ =
     operator_arms,
     nested_arms,
     user_function_arms,
+    dsl_under_exception,
+    dsl_under_module,
+    converting_binding_operator,
+    dsl_under_constraint,
+    user_function_wrapped,
     constrained_uniform,
     constrained_uniform_head,
     constrained_stretch,

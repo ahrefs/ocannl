@@ -1585,6 +1585,84 @@ let qualify_ident ~module_name fn =
       Ast_builder.Default.pexp_ident ~loc { txt = Ldot (Lident module_name, op_name); loc }
   | _ -> fn
 
+(* The one walk over the positions where the result of an initializer, or of a definition of
+   [%extend_dsls], can sit (gh-ocannl-3218): [e] with [f via binds] applied to each expression next
+   below it whose value is that of [e], or [None] where there is none and [e] is the result itself.
+   [binds] are the patterns whose names are in scope there and not around [e]. [via] is what leads
+   there. [`Block] is a [let], a sequence or an [if]. [`Arm] is a case of a [match], a [try] or an
+   applied [function], and the body of a [try]. [`Wrapped] is [let module] or [let exception].
+   [`Binding] is the body of a binding operator: the operator is given it as a function, and may
+   make another value of its result. [`Constraint] is a type constraint, a coercion or a locally
+   abstract type. [`Function] is the body of a function, or a case of one that is not applied.
+   [`Dsl_open] and [`Open] are an [open] of a DSL's [O] and of another module. [`Escape] is [[%oc]].
+
+   The function of an application is the caller's to follow.
+
+   [mark_own_names], the qualifier and [Ppx_op.refuse_bits_initializer] each kept a list of these
+   forms, and the lists differed. So this one names every form of expression, without a wildcard: a
+   new one is a compile error here. *)
+let map_results e ~f =
+  let map_cases via binds =
+    List.map ~f:(fun case -> { case with pc_rhs = f via (case.pc_lhs :: binds) case.pc_rhs })
+  in
+  let desc =
+    match e.pexp_desc with
+    | Pexp_let (recflag, bindings, body) ->
+        let binds = List.map bindings ~f:(fun vb -> vb.pvb_pat) in
+        Some (Pexp_let (recflag, bindings, f `Block binds body))
+    | Pexp_sequence (first, body) -> Some (Pexp_sequence (first, f `Block [] body))
+    | Pexp_ifthenelse (cond, then_, else_) ->
+        Some (Pexp_ifthenelse (cond, f `Block [] then_, Option.map else_ ~f:(f `Block [])))
+    | Pexp_match (scrutinee, cases) -> Some (Pexp_match (scrutinee, map_cases `Arm [] cases))
+    | Pexp_try (body, cases) -> Some (Pexp_try (f `Arm [] body, map_cases `Arm [] cases))
+    | Pexp_apply
+        ( ({ pexp_desc = Pexp_function ([], typ, Pfunction_cases (cases, loc, attrs)); _ } as fn),
+          ([ (Nolabel, _) ] as args) ) ->
+        let cases = Pfunction_cases (map_cases `Arm [] cases, loc, attrs) in
+        Some (Pexp_apply ({ fn with pexp_desc = Pexp_function ([], typ, cases) }, args))
+    | Pexp_function (params, typ, body) ->
+        let binds =
+          List.filter_map params ~f:(fun param ->
+              match param.pparam_desc with
+              | Pparam_val (_, _, pat) -> Some pat
+              | Pparam_newtype _ -> None)
+        in
+        let body =
+          match body with
+          | Pfunction_body body -> Pfunction_body (f `Function binds body)
+          | Pfunction_cases (cases, loc, attrs) ->
+              Pfunction_cases (map_cases `Function binds cases, loc, attrs)
+        in
+        Some (Pexp_function (params, typ, body))
+    | Pexp_newtype (name, body) -> Some (Pexp_newtype (name, f `Constraint [] body))
+    | Pexp_open (decl, body) ->
+        let via = if Option.is_some (opened_dsl_o decl) then `Dsl_open else `Open in
+        Some (Pexp_open (decl, f via [] body))
+    | Pexp_letmodule (name, module_expr, body) ->
+        (* A ghost name is the alias that [retarget_opened_dsl] puts in front of an [open]. *)
+        let via = if name.loc.loc_ghost then `Block else `Wrapped in
+        Some (Pexp_letmodule (name, module_expr, f via [] body))
+    | Pexp_letexception (constructor, body) ->
+        Some (Pexp_letexception (constructor, f `Wrapped [] body))
+    | Pexp_letop { let_; ands; body } ->
+        let binds = List.map (let_ :: ands) ~f:(fun binding -> binding.pbop_pat) in
+        Some (Pexp_letop { let_; ands; body = f `Binding binds body })
+    | Pexp_constraint (inner, typ) -> Some (Pexp_constraint (f `Constraint [] inner, typ))
+    | Pexp_coerce (inner, from, typ) -> Some (Pexp_coerce (f `Constraint [] inner, from, typ))
+    | Pexp_extension
+        (({ txt = "oc"; _ } as oc), PStr [ ({ pstr_desc = Pstr_eval (body, attrs); _ } as item) ])
+      ->
+        let item = { item with pstr_desc = Pstr_eval (f `Escape [] body, attrs) } in
+        Some (Pexp_extension (oc, PStr [ item ]))
+    | Pexp_ident _ | Pexp_constant _ | Pexp_apply _ | Pexp_tuple _ | Pexp_construct _
+    | Pexp_variant _ | Pexp_record _ | Pexp_field _ | Pexp_setfield _ | Pexp_array _ | Pexp_while _
+    | Pexp_for _ | Pexp_send _ | Pexp_new _ | Pexp_setinstvar _ | Pexp_override _ | Pexp_assert _
+    | Pexp_lazy _ | Pexp_poly _ | Pexp_object _ | Pexp_pack _ | Pexp_extension _ | Pexp_unreachable
+      ->
+        None
+  in
+  Option.map desc ~f:(fun pexp_desc -> { e with pexp_desc })
+
 (* Where a name that an initializer binds itself heads its result, it is the user's function and not
    the DSL's (gh-ocannl-3200), and so it is in a definition of [%extend_dsls] (gh-ocannl-3212). This
    is read on the source, before [translate] adds a label to the head, uncurries its tuple or
@@ -1600,11 +1678,8 @@ let qualify_ident ~module_name fn =
    bound outside the [open] stays marked under it, so that OCaml picks between the two. Only under
    the [O] of a DSL are the names known, by [bound_by_dsl_o]: they are the DSL's again.
 
-   The result is followed through a closed list of forms: the head of an application and the
-   function of a [|>], a type constraint, the bodies of functions, [let], [let open], [let module],
-   [let exception] and binding operators, the last expression of a sequence, the branches of [if],
-   the cases of [match], [function] and [try] with the latter's body, and [[%oc]]. Not covered: the
-   function of a [@@], which is left as written under an [[%oc]] and is a compile error elsewhere.
+   The result is followed by [map_results], and through the function of an application, of a [|>]
+   and of a [@@].
 
    A [|>] whose function returns only names of its own gets the attribute itself: in [%extend_dsls]
    the qualifier then leaves it to [translate], which reads it like one without the attribute
@@ -1623,66 +1698,16 @@ let mark_own_names ?(refuse_shadowed = fun ~applied:_ ~loc:_ _ -> None) expr =
   (* Whether the walk has met a result that is no name of the user's own. *)
   let foreign = ref false in
   let rec mark ~applied ~escaped ~under_dsl_o own e =
-    let mark_applied = mark ~applied:true ~escaped ~under_dsl_o in
-    let mark_escaped = mark ~applied ~escaped:true ~under_dsl_o in
-    let mark_opened = mark ~applied ~escaped ~under_dsl_o:true in
-    let mark_cases = mark_cases ~applied ~escaped ~under_dsl_o in
-    let mark = mark ~applied ~escaped ~under_dsl_o in
-    let mark_desc = function
-      | Pexp_apply
-          (({ pexp_desc = Pexp_ident { txt = Lident "|>"; _ }; _ } as pipe), [ arg; (label, fn) ])
-        when not (Set.mem own "|>") ->
-          let foreign_before = !foreign in
-          foreign := false;
-          let fn = mark_applied own fn in
-          let pipe = if !foreign then pipe else with_own_name_attr pipe in
-          foreign := !foreign || foreign_before;
-          Pexp_apply (pipe, [ arg; (label, fn) ])
-      | Pexp_apply (fn, args) when (not escaped) && Option.is_some (replaced_operator e) ->
-          let own_operator = Option.exists (replaced_operator e) ~f:(Set.mem own) in
-          if not own_operator then foreign := true;
-          Pexp_apply ((if own_operator then mark_own_name fn else fn), args)
-      | Pexp_apply (fn, args) -> Pexp_apply (mark_applied own fn, args)
-      | Pexp_constraint (inner, typ) -> Pexp_constraint (mark own inner, typ)
-      | Pexp_let (recflag, bindings, body) ->
-          let own = bind own (List.map bindings ~f:(fun vb -> vb.pvb_pat)) in
-          Pexp_let (recflag, bindings, mark own body)
-      | Pexp_function (params, typ, body) ->
-          let own =
-            bind own
-              (List.filter_map params ~f:(fun param ->
-                   match param.pparam_desc with
-                   | Pparam_val (_, _, pat) -> Some pat
-                   | Pparam_newtype _ -> None))
-          in
-          let body =
-            match body with
-            | Pfunction_body body -> Pfunction_body (mark own body)
-            | Pfunction_cases (cases, loc, attrs) ->
-                Pfunction_cases (mark_cases own cases, loc, attrs)
-          in
-          Pexp_function (params, typ, body)
-      | Pexp_match (scrutinee, cases) -> Pexp_match (scrutinee, mark_cases own cases)
-      | Pexp_ifthenelse (cond, then_, else_) ->
-          Pexp_ifthenelse (cond, mark own then_, Option.map else_ ~f:(mark own))
-      | Pexp_sequence (first, body) -> Pexp_sequence (first, mark own body)
-      | Pexp_open (decl, body) when Option.is_some (opened_dsl_o decl) ->
-          Pexp_open (decl, mark_opened (Set.filter own ~f:(Fn.non bound_by_dsl_o)) body)
-      | Pexp_open (decl, body) -> Pexp_open (decl, mark own body)
-      | Pexp_letmodule (name, module_expr, body) -> Pexp_letmodule (name, module_expr, mark own body)
-      | Pexp_letexception (constructor, body) -> Pexp_letexception (constructor, mark own body)
-      | Pexp_letop { let_; ands; body } ->
-          let own = bind own (List.map (let_ :: ands) ~f:(fun binding -> binding.pbop_pat)) in
-          Pexp_letop { let_; ands; body = mark own body }
-      | Pexp_try (body, cases) -> Pexp_try (mark own body, mark_cases own cases)
-      | Pexp_extension
-          (({ txt = "oc"; _ } as oc), PStr [ ({ pstr_desc = Pstr_eval (body, attrs); _ } as item) ])
-        ->
-          let body = mark_escaped own body in
-          Pexp_extension (oc, PStr [ { item with pstr_desc = Pstr_eval (body, attrs) } ])
-      | desc ->
-          foreign := true;
-          desc
+    let mark_applied = mark ~applied:true ~escaped ~under_dsl_o own in
+    let mark_inner via binds inner =
+      let own = if List.is_empty binds then own else bind own binds in
+      match via with
+      | `Escape -> mark ~applied ~escaped:true ~under_dsl_o own inner
+      | `Dsl_open ->
+          let own = Set.filter own ~f:(Fn.non bound_by_dsl_o) in
+          mark ~applied ~escaped ~under_dsl_o:true own inner
+      | `Block | `Arm | `Wrapped | `Binding | `Constraint | `Function | `Open ->
+          mark ~applied ~escaped ~under_dsl_o own inner
     in
     match e.pexp_desc with
     | Pexp_ident { txt = Lident name; _ } when Set.mem own name -> mark_own_name e
@@ -1692,13 +1717,30 @@ let mark_own_names ?(refuse_shadowed = fun ~applied:_ ~loc:_ _ -> None) expr =
         else
           Option.value_map (refuse_shadowed ~applied ~loc name) ~default:e ~f:(fun refusal ->
               mark_shadowed_head ~refusal e)
-    | desc -> { e with pexp_desc = mark_desc desc }
-  and mark_cases ~applied ~escaped ~under_dsl_o own cases =
-    List.map cases ~f:(fun case ->
-        {
-          case with
-          pc_rhs = mark ~applied ~escaped ~under_dsl_o (bind own [ case.pc_lhs ]) case.pc_rhs;
-        })
+    | Pexp_apply
+        (({ pexp_desc = Pexp_ident { txt = Lident "|>"; _ }; _ } as pipe), [ arg; (label, fn) ])
+      when not (Set.mem own "|>") ->
+        let foreign_before = !foreign in
+        foreign := false;
+        let fn = mark_applied fn in
+        let pipe = if !foreign then pipe else with_own_name_attr pipe in
+        foreign := !foreign || foreign_before;
+        { e with pexp_desc = Pexp_apply (pipe, [ arg; (label, fn) ]) }
+    | Pexp_apply
+        (({ pexp_desc = Pexp_ident { txt = Lident "@@"; _ }; _ } as apply), [ (label, fn); arg ])
+      when not (Set.mem own "@@") ->
+        let fn = mark_applied fn in
+        foreign := true;
+        { e with pexp_desc = Pexp_apply (apply, [ (label, fn); arg ]) }
+    | Pexp_apply (fn, args) when (not escaped) && Option.is_some (replaced_operator e) ->
+        let own_operator = Option.exists (replaced_operator e) ~f:(Set.mem own) in
+        if not own_operator then foreign := true;
+        { e with pexp_desc = Pexp_apply ((if own_operator then mark_own_name fn else fn), args) }
+    | Pexp_apply (fn, args) -> { e with pexp_desc = Pexp_apply (mark_applied fn, args) }
+    | _ ->
+        Option.value_or_thunk (map_results e ~f:mark_inner) ~default:(fun () ->
+            foreign := true;
+            e)
   in
   mark ~applied:false ~escaped:false ~under_dsl_o:false (Set.empty (module String)) expr
 
@@ -1766,6 +1808,11 @@ let qualify_primitive_application ~target ~is_primitive expr =
 let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     ?(is_primitive = fun _ -> false) ?(shadows_dsl = fun _ -> false) ?(before_translation = false)
     expr =
+  let is_ident_of names e =
+    match e.pexp_desc with
+    | Pexp_ident { txt = Lident name; _ } -> List.mem names name ~equal:String.equal
+    | _ -> false
+  in
   let rec decompose_app expr acc =
     match expr.pexp_desc with
     | Pexp_apply (fn, args) -> decompose_app fn (args @ acc)
@@ -1781,6 +1828,11 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
         && not (is_ocaml_operator name || shadows_dsl name)
     | _ -> Option.is_some (generated_dsl_function fn)
   in
+  (* An operator that no DSL has, and that is not OCaml's nor bound around the initializer. *)
+  let is_unknown_operator ~shadows_dsl name =
+    is_operator_in_ocaml name
+    && not (bound_by_dsl_o name || is_ocaml_operator name || shadows_dsl name)
+  in
   (* An application with nothing to qualify is left whole, as the translation reads a [()] and a
      [|>] of one application at a time. *)
   let is_left_whole ~shadows_dsl ~position expr =
@@ -1791,42 +1843,115 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
         || ((not before_translation)
            && match txt with Lident name -> is_ocaml_operator name | _ -> false)
         ||
-        match position with
-        | `Arm -> not (is_dsl_head ~shadows_dsl fn)
-        | `Result | `No_arms -> false)
+        match (position, txt) with
+        | `Arm, _ -> not (is_dsl_head ~shadows_dsl fn)
+        | `Operators, Lident name -> not (is_unknown_operator ~shadows_dsl name)
+        | (`Operators | `As_written), _ -> true
+        | (`Result | `Function | `Opened), _ -> false)
     | _ -> true
   in
   let drop_absent_label =
     List.filter ~f:(function Optional "label", [%expr None] -> false | _ -> true)
   in
-  (* Where [expr] stands. At [`Result] the head of an application is qualified, whatever its name.
-     So it is at [`No_arms], but there the arms of a [match] or [try] are left as written: under an
-     [open], which can bring in any name; in a function, which may return a tensor; and in
-     [%extend_dsls]. An [`Arm] was once left as written everywhere, so that it can call the user's
-     function without an escape. Only a name of the DSL, or an operator that may be one, is
-     qualified in one, where nothing can have bound that name again, and the [open]s and functions
-     in it are left (gh-ocannl-3218). [shadows_dsl] is the parameter of that name, less what an
-     [open] of a DSL's [O] gives back to the DSL. *)
+  (* A constraint along the head of an operator application stays in place (gh-ocannl-3167). *)
+  let rec constrained_head e =
+    match e.pexp_desc with
+    | Pexp_constraint _ -> true
+    | Pexp_apply (fn, _) -> constrained_head fn
+    | _ -> false
+  in
+  let rec qualify_head e =
+    match e.pexp_desc with
+    | Pexp_constraint (inner, typ) ->
+        { e with pexp_desc = Pexp_constraint (qualify_head inner, typ) }
+    | Pexp_apply (fn, args) -> (
+        let fn = qualify_head fn in
+        match drop_absent_label args with
+        | [] -> fn
+        | args -> { e with pexp_desc = Pexp_apply (fn, args) })
+    | _ -> qualify_ident ~module_name e
+  in
+  let is_constrained_dsl_call ~shadows_dsl ~position expr =
+    let rec head e =
+      match e.pexp_desc with Pexp_constraint (e, _) | Pexp_apply (e, _) -> head e | _ -> e
+    in
+    let head = head expr in
+    (match position with `Result | `Arm -> true | _ -> false)
+    && constrained_head expr
+    && (not (is_own_name head))
+    && is_dsl_head ~shadows_dsl head
+    (* The named forms of these take their operands in the other order. *)
+    && not (is_power_head head || is_ident_of [ "**."; "@|" ] head)
+  in
+  (* Where [expr] stands says what is qualified there (gh-ocannl-3218). At [`Result], and in the
+     body of a function at [`Function], it is the head of an application, whatever its name. At an
+     [`Arm] it is a name of the DSL or an unknown operator: the user's own functions are called
+     there without an escape, as under a constraint and in the forms that were once not entered. At
+     [`Operators] it is an unknown operator only, as a function in an arm may return a tensor, and
+     the body of a binding operator too. [`Opened] is as [`Result], but what is not directly in a
+     [`Block] below stays as written: under an [open], as the module can bring in any name, and in
+     [%extend_dsls]. [`As_written] is nothing.
+
+     So an unknown operator is an unbound name of the DSL wherever no [open] can have brought it in,
+     and never a call of a function around the definition. [shadows_dsl] is the parameter of that
+     name, less what an [open] of a DSL's [O] gives back to the DSL. *)
+  let enter position via =
+    match (via, position) with
+    | (`Block | `Escape | `Dsl_open), _ -> position
+    | _, `As_written -> `As_written
+    | `Open, (`Result | `Function | `Opened) -> `Opened
+    | `Open, (`Arm | `Operators) -> `As_written
+    | `Function, (`Result | `Function) -> `Function
+    | `Function, `Opened -> `Opened
+    | `Function, (`Arm | `Operators) | `Binding, (`Result | `Function | `Arm | `Operators) ->
+        `Operators
+    | (`Arm | `Wrapped | `Constraint), (`Result | `Arm) -> `Arm
+    | (`Arm | `Wrapped | `Constraint), (`Function | `Operators) -> `Operators
+    | (`Arm | `Wrapped | `Binding | `Constraint), `Opened -> `As_written
+  in
   let rec process_expr ~shadows_dsl ~position expr =
-    if before_translation then
-      qualify_primitive_application ~target:(`Extension module_name) ~is_primitive expr
-      |> Option.value_or_thunk ~default:(fun () -> process_other ~shadows_dsl ~position expr)
-    else process_other ~shadows_dsl ~position expr
-  and process_cases ~shadows_dsl ~position cases =
-    List.map cases ~f:(fun case ->
-        { case with pc_rhs = process_expr ~shadows_dsl ~position case.pc_rhs })
+    match position with
+    | `As_written -> expr
+    | _ when before_translation ->
+        qualify_primitive_application ~target:(`Extension module_name) ~is_primitive expr
+        |> Option.value_or_thunk ~default:(fun () -> process_other ~shadows_dsl ~position expr)
+    | _ -> process_other ~shadows_dsl ~position expr
+  (* The unknown operators in the function of an application, where that is no name. At [`Opened]
+     only a [|>] or a [@@] is a call of the result's own function: another can be the module's. *)
+  and process_function ~shadows_dsl ~position expr =
+    let operators = process_expr ~shadows_dsl ~position:`Operators in
+    let rec process expr =
+      match expr.pexp_desc with
+      | Pexp_apply (({ pexp_desc = Pexp_ident { txt = Lident name; _ }; _ } as fn), args) -> (
+          let is_ocaml = not (is_own_name fn || shadows_dsl name) in
+          match (name, args) with
+          | "|>", [ arg; (label, fn') ] when is_ocaml ->
+              { expr with pexp_desc = Pexp_apply (fn, [ arg; (label, operators fn') ]) }
+          | "@@", [ (label, fn'); arg ] when is_ocaml ->
+              { expr with pexp_desc = Pexp_apply (fn, [ (label, operators fn'); arg ]) }
+          | _ -> expr)
+      | Pexp_apply (({ pexp_desc = Pexp_apply _; _ } as fn), args) ->
+          { expr with pexp_desc = Pexp_apply (process fn, args) }
+      | Pexp_apply (fn, args) when not (Poly.equal position `Opened) ->
+          { expr with pexp_desc = Pexp_apply (operators fn, args) }
+      | _ -> expr
+    in
+    process expr
   and process_other ~shadows_dsl ~position expr =
     let loc = expr.pexp_loc in
-    let in_arm = match position with `Arm -> true | `Result | `No_arms -> false in
-    let enters_arms = match position with `Result | `Arm -> true | `No_arms -> false in
-    let process_opened = process_expr ~position in
-    let process_at position = process_expr ~shadows_dsl ~position in
-    let process_cases = process_cases ~shadows_dsl in
-    let process_expr = process_at position in
+    let process_inner via _ inner =
+      let shadows_dsl =
+        match via with
+        | `Dsl_open -> fun name -> shadows_dsl name && not (bound_by_dsl_o name)
+        | _ -> shadows_dsl
+      in
+      process_expr ~shadows_dsl ~position:(enter position via) inner
+    in
     match expr.pexp_desc with
     | Pexp_apply (({ pexp_desc = Pexp_ident { txt; _ }; _ } as head), args)
       when (is_power_head head || (before_translation && Poly.equal txt (Lident "**.")))
-           && List.count args ~f:(function Nolabel, _ -> true | _ -> false) = 2 -> (
+           && List.count args ~f:(function Nolabel, _ -> true | _ -> false) = 2
+           && not (Poly.equal position `Operators) -> (
         (* An initializer reaches this rewrite with a generated ghost head (gh-ocannl-2274).
            [%extend_dsls] reaches it earlier, with the bare [**.] (gh-ocannl-2320). The named
            [pointpow] takes the exponent first and uses the target module's gradient policy. Leave
@@ -1879,21 +2004,11 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
               | [ exponent; base ] -> pointpow exponent base
               | _ -> expr)
         | _ -> expr)
-    (* The arms of a [function] that is applied are results; of one that is not, see below. *)
-    | Pexp_apply
-        ( ({ pexp_desc = Pexp_function ([], cnstr, Pfunction_cases (cases, cases_loc, attrs)); _ }
-           as fn),
-          ([ (Nolabel, _) ] as args) )
-      when enters_arms ->
-        let cases = Pfunction_cases (process_cases ~position:`Arm cases, cases_loc, attrs) in
-        let fn = { fn with pexp_desc = Pexp_function ([], cnstr, cases) } in
-        { expr with pexp_desc = Pexp_apply (fn, args) }
-    | Pexp_match (scrutinee, cases) when enters_arms ->
-        { expr with pexp_desc = Pexp_match (scrutinee, process_cases ~position:`Arm cases) }
-    | Pexp_try (body, cases) when enters_arms ->
-        let body = process_at `Arm body in
-        { expr with pexp_desc = Pexp_try (body, process_cases ~position:`Arm cases) }
-    | Pexp_apply _ when is_left_whole ~shadows_dsl ~position expr -> expr
+    | Pexp_apply ({ pexp_desc = Pexp_function ([], _, Pfunction_cases _); _ }, [ (Nolabel, _) ]) ->
+        Option.value (map_results expr ~f:process_inner) ~default:expr
+    | Pexp_apply _ when is_constrained_dsl_call ~shadows_dsl ~position expr -> qualify_head expr
+    | Pexp_apply _ when is_left_whole ~shadows_dsl ~position expr ->
+        process_function ~shadows_dsl ~position expr
     | Pexp_apply (_, _) -> (
         let fn, args = decompose_app expr [] in
         let qualified_fn = qualify_ident ~module_name fn in
@@ -1926,36 +2041,16 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
                   | _ -> apply args)
             | _ -> apply args)
         | _ -> apply args)
-    | Pexp_ifthenelse (cond, then_expr, else_expr) ->
-        let processed_then = process_expr then_expr in
-        let processed_else = Option.map else_expr ~f:process_expr in
-        Ast_builder.Default.pexp_ifthenelse ~loc cond processed_then processed_else
-    | Pexp_sequence (expr1, expr2) ->
-        let processed_expr2 = process_expr expr2 in
-        Ast_builder.Default.pexp_sequence ~loc expr1 processed_expr2
-    | Pexp_let (recflag, bindings, body) ->
-        let processed_body = process_expr body in
-        Ast_builder.Default.pexp_let ~loc recflag bindings processed_body
-    | Pexp_open (decl, _) when in_arm && Option.is_none (opened_dsl_o decl) -> expr
-    | Pexp_open (decl, body) when Option.is_none (opened_dsl_o decl) ->
-        Ast_builder.Default.pexp_open ~loc decl (process_at `No_arms body)
-    | Pexp_open (decl, body) ->
-        let shadows_dsl name = shadows_dsl name && not (bound_by_dsl_o name) in
-        Ast_builder.Default.pexp_open ~loc decl (process_opened ~shadows_dsl body)
-    (* The alias in front of a translated [open]. A user's own [let module] stays as written. *)
-    | Pexp_letmodule (alias, dsl, body) when alias.loc.loc_ghost ->
-        Ast_builder.Default.pexp_letmodule ~loc alias dsl (process_expr body)
-    | Pexp_function _ when in_arm -> expr
-    | Pexp_function (params, cnstr, Pfunction_body body) ->
-        let body = process_at `No_arms body in
-        Ast_builder.Default.pexp_function ~loc params cnstr (Pfunction_body body)
-    | Pexp_function (params, cnstr, Pfunction_cases (cases, loc, attrs)) ->
-        let cases = process_cases ~position:`No_arms cases in
-        Ast_builder.Default.pexp_function ~loc params cnstr (Pfunction_cases (cases, loc, attrs))
+    | Pexp_ident { txt = Lident name; _ } when is_unknown_operator ~shadows_dsl name -> (
+        match position with
+        | (`Result | `Function | `Arm | `Operators) when not (is_own_name expr) ->
+            qualify_ident ~module_name expr
+        | _ -> expr)
     | Pexp_extension ({ txt = "oc"; _ }, PStr [ { pstr_desc = Pstr_eval (e, _); _ } ])
       when not (is_own_name e) ->
-        e
-    | _ -> expr
+        if before_translation then e else process_expr ~shadows_dsl ~position e
+    | Pexp_extension _ -> expr
+    | _ -> Option.value (map_results expr ~f:process_inner) ~default:expr
   in
   (* A type constraint around an initializer, or along its operator's head, keeps its place
      (gh-ocannl-3167). Only the initializer itself is read this way: a constrained call in the body
@@ -1971,25 +2066,8 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | _ when is_power_head e -> Some "**."
     | _ -> generated_dsl_function e
   in
-  let rec constrained_head e =
-    match e.pexp_desc with
-    | Pexp_constraint _ -> true
-    | Pexp_apply (fn, _) -> constrained_head fn
-    | _ -> false
-  in
-  let rec qualify_head e =
-    match e.pexp_desc with
-    | Pexp_constraint (inner, typ) ->
-        { e with pexp_desc = Pexp_constraint (qualify_head inner, typ) }
-    | Pexp_apply (fn, args) -> (
-        let fn = qualify_head fn in
-        match drop_absent_label args with
-        | [] -> fn
-        | args -> { e with pexp_desc = Pexp_apply (fn, args) })
-    | _ -> qualify_ident ~module_name e
-  in
   let process_result =
-    process_expr ~shadows_dsl ~position:(if before_translation then `No_arms else `Result)
+    process_expr ~shadows_dsl ~position:(if before_translation then `Opened else `Result)
   in
   let rec process_initializer expr =
     match (expr.pexp_desc, operator_head expr) with
@@ -2001,4 +2079,8 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
     | Pexp_apply _, Some _ when constrained_head expr -> qualify_head expr
     | _ -> process_result expr
   in
-  if before_translation then process_result expr else process_initializer expr
+  match expr with
+  | _ when before_translation -> process_result expr
+  (* The escape of a whole initializer turns the qualifier off. *)
+  | [%expr [%oc [%e? e]]] -> if is_own_name e then expr else e
+  | _ -> process_initializer expr

@@ -645,3 +645,45 @@ let operator_argument_arms k n =
         | 1 -> [%oc my_init (n mod 2)]
         | _ -> uniform_at [%oc n mod 2] ());
     }]
+
+(* The result is followed through every form, so an enclosing operator is not called without a word
+   in any. One that the initializer binds is, and so is one in an operand. *)
+let wrapped_operator_arms k a b =
+  [%op
+    {
+      w =
+        (match k with
+        | 0 ->
+            [%oc
+              let* x = a in
+              x mod b]
+        | 1 ->
+            [%oc
+              let exception E in
+              try a mod b with E -> NTDSL.add a b]
+        | 2 ->
+            [%oc
+              let module M = NTDSL.O in
+              a mod M.relu b]
+        | _ -> NTDSL.add a b);
+    }]
+
+let own_wrapped_operator_arms k a b =
+  [%op
+    {
+      w =
+        (match k with
+        | 0 ->
+            [%oc
+              let* ( mod ) = NTDSL.sub in
+              a mod b]
+        | 1 ->
+            [%oc
+              let ( mod ) = NTDSL.sub in
+              let exception E in
+              try a mod b with E -> NTDSL.add a b]
+        | _ ->
+            [%oc
+              let module M = NTDSL.O in
+              my_init (a mod M.relu b)]);
+    }]

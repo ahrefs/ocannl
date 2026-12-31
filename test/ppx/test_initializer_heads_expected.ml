@@ -1087,6 +1087,59 @@ let user_function_arms k =
                          | 0 -> my_init ()
                          | _ -> NTDSL.uniform ())) "w") () in
     w
+let dsl_under_exception flag =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let exception E  in
+                           try if flag then raise E else NTDSL.uniform ()
+                           with | E -> NTDSL.uniform1 ())) "w") () in
+    w
+let dsl_under_module a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let module M = NTDSL.O in NTDSL.neg (M.relu a)))
+         "w") () in
+    w
+let converting_binding_operator k a =
+  let ( let* ) x f = NTDSL.neg (f x) in
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some (let* x = a
+                             in relu ?label:None x)) "w") () in
+    let v =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (match k with
+                         | 0 -> let* x = a
+                                 in relu ?label:None x
+                         | _ -> let* _ = a
+                                 in (!%) ?label:None 5L)) "v") () in
+    (+) ?label:(Some []) w v
+let dsl_under_constraint k a =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (match k with
+                         | 0 -> (NTDSL.neg a : _)
+                         | _ -> NTDSL.uniform ())) "w") () in
+    w
+let user_function_wrapped a =
+  let my_neg a = NTDSL.neg a in
+  let ( let* ) x f = f x in
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (let* x = a
+                          in
+                         let module M = NTDSL.O in (my_neg (M.relu x) : _)))
+         "w") () in
+    w
 let constrained_uniform () =
   let open! TDSL.O in
     let w =
@@ -1124,8 +1177,10 @@ let _ =
     own_case, own_match, own_operand, escaped_pipeline, escaped_application,
     escaped_reference, own_escaped_application, own_bits_under_exception,
     einsum_result, match_arms, function_arms, piped_arms, try_arms,
-    operator_arms, nested_arms, user_function_arms, constrained_uniform,
-    constrained_uniform_head, constrained_stretch, constrained_user_function,
+    operator_arms, nested_arms, user_function_arms, dsl_under_exception,
+    dsl_under_module, converting_binding_operator, dsl_under_constraint,
+    user_function_wrapped, constrained_uniform, constrained_uniform_head,
+    constrained_stretch, constrained_user_function,
     constrained_block_function)
 let _ =
   (constrained_pointmul, constrained_pointdiv, constrained_partial,
@@ -1154,7 +1209,7 @@ module Extended_own =
                     (fun () -> my_init a) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:590"
+                    ~name:"%op function at ./test_initializer_heads.ml:647"
                     ~arity:1
                     (function | a::[] -> __ocannl_body a | _ -> assert false) in
                 fun a ->
@@ -1173,7 +1228,7 @@ module Extended_own =
                           (fun () -> sub b)) __x) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:594"
+                    ~name:"%op function at ./test_initializer_heads.ml:651"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1194,7 +1249,7 @@ module Extended_own =
                           (fun () -> sub b) : _) __x) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:598"
+                    ~name:"%op function at ./test_initializer_heads.ml:655"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1215,7 +1270,7 @@ module Extended_own =
                           (fun () -> sub b)) __x) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:604"
+                    ~name:"%op function at ./test_initializer_heads.ml:661"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1272,7 +1327,7 @@ module Extended_own =
                             (fun () -> sub b x)) __x) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:619"
+                    ~name:"%op function at ./test_initializer_heads.ml:676"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1292,7 +1347,7 @@ module Extended_own =
                      (fun () -> sub __x)) __x_ in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:623"
+                    ~name:"%op function at ./test_initializer_heads.ml:680"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1311,7 +1366,7 @@ module Extended_own =
                      (fun () -> add __x)) b in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:629"
+                    ~name:"%op function at ./test_initializer_heads.ml:686"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1331,7 +1386,7 @@ module Extended_own =
                          (fun () -> add (TDSL.number ?label:None 2.0)) ()) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:633"
+                    ~name:"%op function at ./test_initializer_heads.ml:690"
                     ~arity:1
                     (function | a::[] -> __ocannl_body a | _ -> assert false) in
                 fun a ->
@@ -1350,7 +1405,7 @@ module Extended_own =
                              add) (TDSL.number ?label:None 2.0)) ()) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:637"
+                    ~name:"%op function at ./test_initializer_heads.ml:694"
                     ~arity:1
                     (function | a::[] -> __ocannl_body a | _ -> assert false) in
                 fun a ->
@@ -1366,7 +1421,7 @@ module Extended_own =
                      (fun () -> add a b) : Tensor.op_fun) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:643"
+                    ~name:"%op function at ./test_initializer_heads.ml:700"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1384,7 +1439,7 @@ module Extended_own =
                     (fun () -> add (a, b)) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:647"
+                    ~name:"%op function at ./test_initializer_heads.ml:704"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1402,7 +1457,7 @@ module Extended_own =
                     (fun () -> einsum1 "stride*o => o" a) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:651"
+                    ~name:"%op function at ./test_initializer_heads.ml:708"
                     ~arity:1
                     (function | a::[] -> __ocannl_body a | _ -> assert false) in
                 fun a ->
@@ -1418,7 +1473,7 @@ module Extended_own =
                     (fun () -> a > b) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:655"
+                    ~name:"%op function at ./test_initializer_heads.ml:712"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1451,7 +1506,7 @@ module Extended_own =
                         (fun () -> add b a) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:661"
+                    ~name:"%op function at ./test_initializer_heads.ml:718"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1473,7 +1528,7 @@ module Extended_own =
                               (fun () -> M.relu b))) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:665"
+                    ~name:"%op function at ./test_initializer_heads.ml:722"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1493,7 +1548,7 @@ module Extended_own =
                     (fun () -> sub a b) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:670"
+                    ~name:"%op function at ./test_initializer_heads.ml:727"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1514,7 +1569,7 @@ module Extended_own =
                               (fun () -> NTDSL.sub a b))) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:675"
+                    ~name:"%op function at ./test_initializer_heads.ml:732"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1531,7 +1586,7 @@ module Extended_own =
                   add in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:677"
+                    ~name:"%op function at ./test_initializer_heads.ml:734"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1549,7 +1604,7 @@ module Extended_own =
                     (fun () -> add a b) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:681"
+                    ~name:"%op function at ./test_initializer_heads.ml:738"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b
@@ -1567,7 +1622,7 @@ module Extended_own =
                     (fun () -> a **. (TDSL.number ?label:None 2.0)) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:685"
+                    ~name:"%op function at ./test_initializer_heads.ml:742"
                     ~arity:1
                     (function | a::[] -> __ocannl_body a | _ -> assert false) in
                 fun a ->
@@ -1583,7 +1638,7 @@ module Extended_own =
                     (fun () -> add a b) in
                 let __ocannl_scheme =
                   Tensor.Scheme.For_ppx.deferred
-                    ~name:"%op function at ./test_initializer_heads.ml:689"
+                    ~name:"%op function at ./test_initializer_heads.ml:746"
                     ~arity:2
                     (function
                      | a::b::[] -> __ocannl_body a b

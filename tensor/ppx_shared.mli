@@ -287,6 +287,18 @@ val qualify_primitive_application :
 (** Qualify constrained initializer calls and tupled primitive calls before translation obscures the
     source head. Extensions leave constraints on a head or call to [O]. *)
 
+val map_results :
+  expression ->
+  f:
+    ([ `Arm | `Binding | `Block | `Constraint | `Dsl_open | `Escape | `Function | `Open | `Wrapped ] ->
+    pattern list ->
+    expression ->
+    expression) ->
+  expression option
+(** The expression with [f] applied to each one next below it whose value is its result, given what
+    leads there and the patterns that bind names on the way; [None] where it is the result itself.
+    The one list of the forms that an initializer's result is followed through. *)
+
 val mark_own_name : expression -> expression
 (** Marks an applied name as the user's: the translation and
     {!add_module_qualifier_to_applied_function} leave it as written. *)

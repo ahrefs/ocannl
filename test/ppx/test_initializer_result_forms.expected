@@ -1,0 +1,69 @@
+in an arm:
+  direct                       NTDSL.mod  NTDSL.neg  my_init        <+>
+  let                          NTDSL.mod  NTDSL.neg  my_init        <+>
+  if                           NTDSL.mod  NTDSL.neg  my_init        <+>
+  sequence                     NTDSL.mod  NTDSL.neg  my_init        <+>
+  match                        NTDSL.mod  NTDSL.neg  my_init        <+>
+  try, its body                NTDSL.mod  NTDSL.neg  my_init        <+>
+  try, a case                  NTDSL.mod  NTDSL.neg  my_init        <+>
+  applied function             NTDSL.mod  NTDSL.neg  my_init        <+>
+  let exception                NTDSL.mod  NTDSL.neg  my_init        <+>
+  let module                   NTDSL.mod  NTDSL.neg  my_init        <+>
+  let*                         NTDSL.mod  neg        my_init        <+>
+  constraint                   NTDSL.mod  NTDSL.neg  my_init        <+>
+  coercion                     NTDSL.mod  NTDSL.neg  my_init        <+>
+  locally abstract type        NTDSL.mod  NTDSL.neg  my_init        <+>
+  constrained head             NTDSL.mod  NTDSL.neg  my_init        <+>
+  open of NTDSL.O              NTDSL.mod  NTDSL.neg  my_init        <+>
+  escape in let exception      NTDSL.mod  NTDSL.neg  my_init        <+>
+  function                     NTDSL.mod  neg        my_init        <+>
+  match in a function          NTDSL.mod  neg        my_init        <+>
+  let exception in a function  NTDSL.mod  neg        my_init        <+>
+  function of |>               NTDSL.mod  neg        my_init        <+>
+  function of |>, not applied  NTDSL.mod  neg        my_init        <+>
+  function of @@               NTDSL.mod  neg        my_init        <+>
+  let as a function            NTDSL.mod  neg        my_init        <+>
+  if as a function             NTDSL.mod  neg        my_init        <+>
+  not applied                  NTDSL.mod  neg        my_init        <+>
+  open of another module       mod        neg        my_init        <+>
+  |> under such an open        mod        neg        my_init        <+>
+  let as a function, there     mod        neg        my_init        <+>
+  match under such an open     mod        neg        my_init        <+>
+  operand                      mod        neg        my_init        <+>
+under a let:
+  direct                       NTDSL.mod  NTDSL.neg  NTDSL.my_init  <+>
+  let                          NTDSL.mod  NTDSL.neg  NTDSL.my_init  <+>
+  if                           NTDSL.mod  NTDSL.neg  NTDSL.my_init  <+>
+  sequence                     NTDSL.mod  NTDSL.neg  NTDSL.my_init  <+>
+  match                        NTDSL.mod  NTDSL.neg  my_init        <+>
+  try, its body                NTDSL.mod  NTDSL.neg  my_init        <+>
+  try, a case                  NTDSL.mod  NTDSL.neg  my_init        <+>
+  applied function             NTDSL.mod  NTDSL.neg  my_init        <+>
+  let exception                NTDSL.mod  NTDSL.neg  my_init        <+>
+  let module                   NTDSL.mod  NTDSL.neg  my_init        <+>
+  let*                         NTDSL.mod  neg        my_init        <+>
+  constraint                   NTDSL.mod  NTDSL.neg  my_init        <+>
+  coercion                     NTDSL.mod  NTDSL.neg  my_init        <+>
+  locally abstract type        NTDSL.mod  NTDSL.neg  my_init        <+>
+  constrained head             NTDSL.mod  NTDSL.neg  my_init        <+>
+  open of NTDSL.O              NTDSL.mod  NTDSL.neg  NTDSL.my_init  <+>
+  escape in let exception      NTDSL.mod  NTDSL.neg  my_init        <+>
+  function                     NTDSL.mod  NTDSL.neg  NTDSL.my_init  <+>
+  match in a function          NTDSL.mod  neg        my_init        <+>
+  let exception in a function  NTDSL.mod  neg        my_init        <+>
+  function of |>               NTDSL.mod  neg        my_init        <+>
+  function of |>, not applied  NTDSL.mod  neg        my_init        <+>
+  function of @@               NTDSL.mod  neg        my_init        <+>
+  let as a function            NTDSL.mod  neg        my_init        <+>
+  if as a function             NTDSL.mod  neg        my_init        <+>
+  not applied                  NTDSL.mod  neg        my_init        <+>
+  open of another module       NTDSL.mod  NTDSL.neg  NTDSL.my_init  <+>
+  |> under such an open        NTDSL.mod  neg        my_init        <+>
+  let as a function, there     mod        neg        my_init        <+>
+  match under such an open     mod        neg        my_init        <+>
+  operand                      mod        neg        my_init        <+>
+an unknown operator is prefixed at each result position: true
+a name of the DSL is prefixed in each form under the rule for arms: true
+in an arm a function of the user's is called as written in each form: true
+an operator that the initializer binds is called as written in each form: true
+nothing is prefixed where the whole initializer is escaped: true

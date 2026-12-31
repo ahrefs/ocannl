@@ -2092,3 +2092,35 @@ let operator_argument_arms k n =
                          | 1 -> my_init (n mod 2)
                          | _ -> NTDSL.uniform_at (n mod 2) ())) "w") () in
     w
+let wrapped_operator_arms k a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (match k with
+                         | 0 -> let* x = a
+                                 in NTDSL.(mod) x b
+                         | 1 ->
+                             let exception E  in
+                               (try NTDSL.(mod) a b with | E -> NTDSL.add a b)
+                         | 2 ->
+                             let module M = NTDSL.O in
+                               NTDSL.(mod) a (M.relu b)
+                         | _ -> NTDSL.add a b)) "w") () in
+    w
+let own_wrapped_operator_arms k a b =
+  let open! TDSL.O in
+    let w =
+      (TDSL.param ?more_label:None ?value:None ?values:None
+         ?param_init:(Some
+                        (match k with
+                         | 0 -> let* (mod) = NTDSL.sub
+                                 in a mod b
+                         | 1 ->
+                             let (mod) = NTDSL.sub in
+                             let exception E  in
+                               (try a mod b with | E -> NTDSL.add a b)
+                         | _ ->
+                             let module M = NTDSL.O in
+                               my_init (a mod (M.relu b)))) "w") () in
+    w
