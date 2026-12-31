@@ -805,7 +805,9 @@ leg_132() {
 (rule (alias runtest-comma) (action (run %{dep:deep,copy/tool.exe})))
 (rule (alias runtest-shelled) (action (system "./tool.exe | sort")))
 (rule (alias runtest-comma-shelled) (action (bash "./deep,copy/tool.exe")))
+(rule (alias runtest-argument) (action (run cat ./tool.exe)))
 (rule (alias runtest-option) (action (run cat --prog=./tool.exe)))
+(rule (alias runtest-path) (action (run tool.exe)))
 (rule (alias runtest-variable) (action (run %{workspace_root}/ran/tool.exe)))
 (rule (alias runtest-elsewhere) (action (chdir deep (run cat ./tool.exe))))
 (cram (deps tool.exe))
@@ -818,14 +820,19 @@ leg_132() {
 DUNE
   # A name where no path is read is reported, whichever directory it means.
   local longer='has tool.exe where no path is read, so it may run ran/tool.exe'
-  printf '(test (name reader) (deps ../tool.exe))\n' >"$repeat_root/ran/deep/dune"
+  # Words that would normalize to the namesake beside them, were they paths.
+  cat >"$repeat_root/ran/deep/dune" <<'DUNE'
+(test (name reader) (deps ../tool.exe))
+(rule (alias runtest-parent) (deps ../tool.exe) (action (run sh -c "exec ../tool.exe" --prog=../tool.exe)))
+DUNE
   printf '(include rules.inc)\n' >"$repeat_root/ran-broken/dune"
   printf '%s\n' 'ran slow-direct' 'ran runtest-chained' 'ran runtest-stranger' 'ran smoke' \
     'ran runtest-comma' 'ran runtest-third' 'ran runtest-fourth' \
-    'ran/deep runtest-below' 'ran/deep runtest-reader' 'ran/deep,copy' 'ran/copy' >"$table"
+    'ran/deep runtest-below' 'ran/deep runtest-reader' 'ran/deep runtest-parent' 'ran/deep,copy' 'ran/copy' >"$table"
   tf_aliases "$table" ran ran/tool.ml
   { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
 @ran/deep/runtest-below
+@ran/deep/runtest-parent
 @ran/deep/runtest-reader
 @ran/runtest-chained
 @ran/runtest-fourth
@@ -833,9 +840,11 @@ DUNE
 # slow: outside dune runtest; dune build @slow runs them
 @ran/slow-direct" ] && [ "$tf_err" = "aliases: left out: a rule of ran/dune (alias smoke) runs or reads ran/tool.exe under no per-test alias
 aliases: left out: dune lists no alias runtest-unlisted in ran, which runs ran/tool.exe
+aliases: left out: ran/dune (alias runtest-argument) $longer
 aliases: left out: ran/dune (alias runtest-comma-shelled) $longer
 aliases: left out: ran/dune (alias runtest-elsewhere) $longer
 aliases: left out: ran/dune (alias runtest-option) $longer
+aliases: left out: ran/dune (alias runtest-path) $longer
 aliases: left out: ran/dune (alias runtest-shelled) $longer
 aliases: left out: ran/dune (alias runtest-variable) $longer
 aliases: left out: ran/dune (cram stanza) $longer
@@ -850,6 +859,12 @@ aliases: left out: whatever ran-broken/dune runs (unreadable or included dune st
   if [ -z "$detail" ]; then
     tf_aliases "$table" ran ran/copy/tool.ml
     { [ "$tf_rc" = 1 ] && [ -z "$tf_out" ]; } || detail="copy: exit $tf_rc (want 1); out: $tf_out; err: $tf_err"
+  fi
+  if [ -z "$detail" ]; then
+    tf_aliases "$table" ran ran/deep/tool.ml
+    { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
+@ran/runtest-stranger" ] && grep -qF 'ran/deep/dune (alias runtest-parent) has tool.exe where' <<<"$tf_err"; } ||
+      detail="namesake: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
   fi
   rm -rf "$repeat_root/ran" "$repeat_root/ran-broken"
   if [ -z "$detail" ]; then report 0 "$run_label"; else report 1 "$run_label" "$detail"; fi

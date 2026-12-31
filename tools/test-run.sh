@@ -248,15 +248,16 @@
 # that check them, and a rule that reaches none (`@bin-smoke`, a generated
 # source) is named on stderr. Read: rule, alias, test and inline-test library
 # stanzas, `subdir` included, and in them literal paths, relative to the
-# stanza's directory, where they stand whole: an atom, or the payload of a
-# `%{dep:P}`, `%{exe:P}` or `%{read:P}`. NAME.exe anywhere else (a shell line,
-# a word under `chdir`, `--prog=P`, a path spelled through a variable, a
-# stanza of another kind) is not followed: its stanza is named on stderr as
-# left out, by that name alone, so perhaps for a namesake in another
-# directory. NOT read and NOT reported: a name itself built from a variable or
-# matched by a glob, a written file named anywhere else, an alias another
-# alias depends on, a module the executable links. A dune file that does not
-# read (an `include`) is named on stderr.
+# stanza's directory: the payload of a `%{dep:P}`, `%{exe:P}` or `%{read:P}`,
+# and an operand dune itself takes for a path (a dependency, a `run` program
+# with a `/`, what `diff`, `cmp`, `copy`, `cat` and `with-stdin-from` read).
+# NAME.exe anywhere else (an argument, a shell line, a word under `chdir`, a
+# path spelled through a variable, a stanza of another kind) is not followed:
+# its stanza is named on stderr as left out, by that name alone, so perhaps
+# for a namesake in another directory. NOT read and NOT reported: a name
+# itself built from a variable or matched by a glob, a written file named
+# anywhere else, an alias another alias depends on, a module the executable
+# links. A dune file that does not read (an `include`) is named on stderr.
 # For anything past that -- a helper module or an inline-test library's source
 # names no test, and is reported on stderr -- `affected --files` follows the
 # build graph. Exit 0, every PATH found; 1, some PATH found nothing (the others are
@@ -1492,27 +1493,33 @@ alias_runs_perl='
       my (@aliases, @targets, %reads, @text);
       my $read;
       $read = sub {
-        my ($x, $loose) = @_;
+        my ($x, $moved) = @_;
+        # The payloads are paths wherever they stand; other text is kept, to
+        # be reported and not guessed at.
         unless (ref $x) {
-          # A path is a whole %{dep:P} payload or a whole atom. Where the atom
-          # may be more than a path, its text is kept, to be reported and not
-          # guessed at.
-          my @paths;
-          (my $rest = $x) =~ s/%\{(?:dep|exe|read|read-lines|read-strings):([^{}\/][^{}]*)\}/push @paths, $1; " "/ge;
-          push @paths, $x unless $loose || $x =~ m{%\{|^/};
-          push @text, $rest if $loose || $rest !~ m{^[A-Za-z0-9_.+][A-Za-z0-9_.+/-]*$};
-          $reads{at_dir($dir, $_)} = 1 for @paths;
+          $x =~ s/%\{(?:dep|exe|read|read-lines|read-strings):([^{}\/][^{}]*)\}/$reads{at_dir($dir, $1)} = 1; " "/ge;
+          push @text, $x;
           return;
         }
         my ($head, @args) = @$x;
-        # A shell line, and words read from another directory.
-        $loose ||= defined $head && !ref $head && $head =~ /^(?:system|bash|chdir)$/;
+        $head = "" if !defined $head || ref $head;
         # An action may name its targets where the rule does not.
-        my $to = !defined $head || ref $head ? undef
-          : $head =~ /^(?:with-(?:stdout|stderr|outputs)-to|write-file)$/ ? $args[0]
-          : $head =~ /^copy#?$/ ? $args[1] : undef;
-        push @targets, at_dir($dir, $to) if defined $to && !ref $to && $to !~ /%/;
-        $read->($_, $loose) for @$x;
+        my $to = $head =~ /^(?:with-(?:stdout|stderr|outputs)-to|write-file)$/ ? 0 : $head =~ /^copy#?$/ ? 1 : -1;
+        # The operands dune takes for a path, relative to the stanza. Under
+        # `chdir` a word may be relative to another directory.
+        my $paths = $moved ? 0
+          : $head =~ /^(?:deps|:.*|file|cat)$/ ? @args
+          : $head =~ /^(?:diff\??|cmp)$/ ? 2
+          : $head =~ /^(?:copy#?|with-stdin-from)$/ ? 1
+          : $head =~ /^(?:dynamic-)?run$/ && @args && !ref $args[0] && $args[0] =~ m{/} ? 1 : 0;
+        for my $i (0 .. $#args) {
+          my $arg = $args[$i];
+          my $literal = !ref $arg && $arg !~ m{%\{|^/};
+          if ($i == $to && $literal) { push @targets, at_dir($dir, $arg) }
+          elsif ($i < $paths && $literal) { $reads{at_dir($dir, $arg)} = 1 }
+          else { $read->($arg, $moved || $head eq "chdir") }
+        }
+        $read->($x->[0], $moved) if ref $x->[0];
       };
       for my $f (@fields) {
         my ($head, @args) = ref $f ? @$f : ($f);
@@ -1540,7 +1547,7 @@ alias_runs_perl='
   for my $exe (sort keys %exe) {
     my ($name) = $exe =~ m{([^/]+)$};
     for my $r (grep { !$_->{reads}{$exe} } @longer) {
-      next unless grep { /(?<![\w.+-])\Q$name\E(?![\w-])/ } @{ $r->{text} };
+      next unless grep { /(?<![\w.+-])\Q$name\E(?![\w-]|\.\w)/ } @{ $r->{text} };
       print "~\t$exe\t", what($r), "\t$name\n";
     }
     for my $run (@{ $readers{$exe} || [] }) {
