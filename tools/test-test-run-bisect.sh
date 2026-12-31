@@ -565,6 +565,8 @@ EOF
   elif ! grep -q "^bad-end	${bi_shas[4]}	bad	" "$bi_dir/steps.tsv" ||
        ! grep -q "^good-end	$bi_base	good	" "$bi_dir/steps.tsv"; then
     bi_detail="the ends were not run first: $(cat "$bi_dir/steps.tsv")"
+  elif ! grep -qx "  bad-end   ${bi_shas[4]:0:12}  bad" <<<"$bi_out"; then
+    bi_detail="the printed steps do not show the bad end: $bi_out $bi_err"
   elif ! grep -q "	${bi_shas[1]}	skip	" "$bi_dir/steps.tsv"; then
     bi_detail="the commit whose build is red was not a skip: $(cat "$bi_dir/steps.tsv")"
   elif ! grep -q '^nobuild hip ' "$TMP/bisect.calls" ||

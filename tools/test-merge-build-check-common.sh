@@ -98,7 +98,7 @@ if [ "$1 $2" = 'show aliases' ]; then
       printf '%s\n' runtest-sweep_harness runtest-sweep_components runtest-sweep_leg_scripts runtest-prepush_scan_membership
       [ -z "${FAKE_EXTRA_OP_ALIASES:-}" ] || cat "$FAKE_EXTRA_OP_ALIASES"
       exit 0 ;;
-    *) exit 2 ;;
+    *) echo "dune: no aliases for: $*" >&2; exit 2 ;;
   esac
 fi
 printf '%s\n' "$*" >>"$FAKE_RECORD"

@@ -62,9 +62,18 @@ else
     if [ -f "$cand" ] && [ -x "$cand" ]; then host_mawk=$cand; break; fi
   done
 fi
+# A host without mawk gets a stand-in, so the dispatches here that run members on a (real or
+# pretended) Mac need none installed; the legs about mawk itself read host_mawk or stage their own.
+if [ -z "$host_mawk" ]; then
+  mkdir -p "$TMP/stand-in-mawk"
+  host_mawk_path=$(CDPATH= cd -- "$TMP/stand-in-mawk" && pwd)/mawk
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "$(type -P awk)" >"$host_mawk_path"
+  chmod +x "$host_mawk_path"
+  export PATH="${host_mawk_path%/*}:$PATH"
+fi
 expected_member_awk=
 if [ "$(uname -s 2>/dev/null)" = Darwin ]; then
-  expected_member_awk=$host_mawk
+  expected_member_awk=${host_mawk:-$host_mawk_path}
   case $host_mawk_path in
     ''|/*) ;;
     *)
@@ -405,6 +414,20 @@ expected_skips_leg() {
   if [ "$got" = 1 ] && grep -qxF "FAIL  $SKIP_LABEL" "$TMP/out"; then
     report 0 'an inherited list relaxes no strict run'
   else report 1 'an inherited list relaxes no strict run' "exit $got; $(cat "$TMP/out")"; fi
+  # Chosen members take a list too, which then names only them.
+  run --member "$SKIP_MEMBER" --expected-skips "$TMP/expected-listed"
+  if [ "$got" = 0 ] && [ "$(cat "$RECORD")" = "$SKIP_MEMBER" ] \
+     && grep -q '^harnesses: 1 run, 0 failed; 0 expected skip(s) did not occur$' "$TMP/out"; then
+    report 0 '--member with a list runs strict against it'
+  else report 1 '--member with a list runs strict against it' "exit $got; $(cat "$TMP/out")"; fi
+  for listing in '' --list; do
+    # shellcheck disable=SC2086 # no word, or the one option
+    run --member "$(sed -n 2p "$TMP/shell")" --expected-skips "$TMP/expected-listed" $listing
+    if refused_with "--expected-skips $TMP/expected-listed:3: a harness this run does not select ($SKIP_MEMBER)"; then
+      report 0 "--member ${listing:+with --list }refuses a list naming a harness not chosen before any harness executes"
+    else report 1 "--member ${listing:+with --list }refuses a list naming a harness not chosen before any harness executes" \
+      "exit $got; $(cat "$TMP/out")"; fi
+  done
   SKIP_MEMBER=
   run --shell --expected-skips "$TMP/expected-listed"
   if [ "$got" = 1 ] && cmp -s "$TMP/shell" "$RECORD" \
@@ -458,12 +481,6 @@ ci_shell_stage() {
     printf '#!/bin/sh\necho %s\n' "$os" >"$TMP/uname-$os/uname"
     chmod +x "$TMP/uname-$os/uname"
   done
-  # Keep fake-Darwin --ci-shell legs host-independent on Linux boxes without mawk.
-  if [ -z "$host_mawk" ]; then
-    host_awk=$(type -P awk 2>/dev/null || echo /usr/bin/awk)
-    printf '#!/bin/sh\nexec "%s" "$@"\n' "$host_awk" >"$TMP/uname-Darwin/mawk"
-    chmod +x "$TMP/uname-Darwin/mawk"
-  fi
   first=$(head -n 1 "$TMP/shell")
   SKIP_MEMBER=$first
   SKIP_LABEL='queries: a fixture platform check'
@@ -2106,6 +2123,52 @@ PY_MAWK_FB
   fi
 }
 harness_leg_run '36: macOS mawk pin' mawk_pin_leg
+
+# --system-awk (gh-ocannl-3274): on Darwin the members get the awk macOS ships, with no mawk
+# needed; where that awk is absent, and off Darwin, the run is refused with no member started.
+system_awk_leg() {
+  leg_fixture mawk_stage || return
+  local twin=$fixture/tools/test-harnesses-system-awk.sh stub=$TMP/system-awk-stub case_rc uname_dir want label
+  printf '#!/bin/sh\nprintf "SYSTEM_AWK:%%s\\n" "$*"\n' >"$stub"
+  python3 - "$mawk_no_fallback" "$twin" "$stub" <<'PY_SYSTEM_AWK' || { harness_abandon 'the system-awk twin was not made'; return; }
+from pathlib import Path
+import sys
+text = Path(sys.argv[1]).read_text()
+anchor = 'darwin_system_awk=/usr/bin/awk\n'
+assert text.count(anchor) == 1
+Path(sys.argv[2]).write_text(text.replace(anchor, f'darwin_system_awk="{sys.argv[3]}"\n'))
+PY_SYSTEM_AWK
+  cat >"$fixture/$mawk_member" <<'SYSTEM_AWK_PROBE'
+#!/usr/bin/env bash
+echo ran >>"$RECORD"
+printf 'nested=%s\n' "$(bash -c 'awk probe')"
+SYSTEM_AWK_PROBE
+  chmod +x "$twin" "$fixture/$mawk_member"
+  for scenario in absent pinned linux; do
+    uname_dir=$mawk_darwin_bin want=2
+    case $scenario in
+      absent) label='--system-awk: a Mac without that awk is refused before any member' ;;
+      pinned) label="--system-awk: a Mac's members get the system awk, no mawk needed" want=0; chmod +x "$stub" ;;
+      linux) label='--system-awk: a host that is no Mac is refused before any member' uname_dir=$mawk_linux_bin ;;
+    esac
+    : >"$RECORD"
+    case_rc=0
+    (cd "$TMP" && env PATH="$uname_dir:$mawk_clean_bin" "$twin" --system-awk --member "$mawk_member") \
+      >"$TMP/system-awk.out" 2>&1 || case_rc=$?
+    if [ "$case_rc" = "$want" ] &&
+       case $scenario in
+         absent) [ ! -s "$RECORD" ] && grep -qF -- "--system-awk: no executable $stub" "$TMP/system-awk.out" ;;
+         pinned) [ -s "$RECORD" ] && grep -qF "; awk $stub)" "$TMP/system-awk.out" &&
+                   grep -qxF 'nested=SYSTEM_AWK:probe' "$TMP/system-awk.out" ;;
+         linux) [ ! -s "$RECORD" ] && grep -qF 'this host is not macOS' "$TMP/system-awk.out" ;;
+       esac; then
+      report 0 "$label"
+    else
+      report 1 "$label" "exit $case_rc; out=$(cat "$TMP/system-awk.out")"
+    fi
+  done
+}
+harness_leg_run '36b: --system-awk' system_awk_leg
 
 # Planted #2244 control with real mawk: `in`-inside-assignment yields `[; x]`
 # under mawk (failing the pinned Darwin run) while macOS BWK `/usr/bin/awk`

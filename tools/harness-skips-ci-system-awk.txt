@@ -1,0 +1,32 @@
+# The skips the `harnesses-system-awk` CI job (a GitHub macOS runner, no OCaml toolchain) expects of
+# the harnesses its first step names: `tools/test-harnesses.sh
+# --expected-skips` fails a member on any skip not listed here, and the run on a listed one that no
+# longer occurs, so removing a harness from that step takes its lines out here. The line forms are
+# the header of tools/test-harnesses.sh: `HARNESS<TAB>LABEL`, comments, empty lines.
+
+# Real-dune checks (gh-ocannl-3274). The `harness-real-dune` job runs them, under Linux's mawk; the
+# `harnesses-system-awk-dune` job runs the replay's under macOS's awk, the only ones that reach awk
+# programs no other harness there does.
+tools/test-test-run-aliases.sh	against a real dune: an unknown alias is refused, known ones run
+tools/test-test-run-aliases.sh	backend-disabled aliases are loud skips; all-disabled and typos refuse
+tools/test-test-run-aliases.sh	capped stderr: real-Dune plans and cap kills keep the diagnostic line
+tools/test-test-run-digest.sh	a real quiet run keeps a failing claim with its action beside passing stderr (real dune)
+tools/test-test-run-repeat.sh	repeat --direct: one build, then each test's own rules replayed as dune ran them (real dune)
+tools/test-test-run-repeat.sh	negative control: with the replay cut out, dune's --force alone runs no target-producing test again (real dune)
+tools/test-test-run-repeat.sh	negative control: with the replay's inherited descriptors closed, a session-escaped descendant goes unseen (real dune)
+tools/test-test-run-repeat.sh	repeat --load: the stated workers run during the iterations and none is left after a green, red, cancelled or killed set (real dune)
+tools/test-test-run-repeat.sh	repeat --load: a set that lost a worker is LOAD LOST, not identical (real dune)
+tools/test-test-run-repeat.sh	negative control: workers that do not watch their parent outlive its SIGKILL (real dune)
+tools/test-test-run-repeat.sh	negative control: workers that sleep between looks at their parent are not busy (real dune)
+tools/test-test-run-repeat.sh	negative control: a set whose coordinator is late to kill its workers is ended by the harness's deadline (real dune)
+tools/test-test-run-bisect.sh	credentials: the run's real dune trace names neither GH_TOKEN nor FOO_API_KEY, and does name the plain variable
+tools/test-test-run-bisect.sh	negative control: with the scrub cut out, the real trace names both credentials
+tools/test-test-run-bisect.sh	bisect aborts on backend-disabled targets, for passing and failing partial runs
+
+# MSYS link files and the symlink-copy mode exist only under Git Bash.
+tools/test-windows-opam-cache.sh	negative control: switch restored with system link files
+tools/test-windows-opam-cache.sh	negative control: MSYS deepcopy links
+
+# The fleet's own tables exist only on fleet hosts.
+benchmarks/test-check-box.sh	the fleet's Linux names are the native boots on wake-lab.sh's endpoint map
+benchmarks/test-check-box.sh	the fleet names are this host's FLEET_BOXES

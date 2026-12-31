@@ -208,7 +208,7 @@ prepush_rewrite() {
   local pp_merge_build=tools/merge-build-check.sh pp_name pp_limit pp_max pp_cpu_max pp_cost pp_over=
   for pp_name in TESTS_MAX TESTS_CPU_MAX; do
     if ! [ -f "$pp_merge_build" ] ||
-       ! pp_limit=$(sed -n "/^$pp_name=/p" "$pp_merge_build" 2>/dev/null) ||
+       ! pp_limit=$(sed -n "/^$pp_name=/p" "$pp_merge_build") ||
        ! [[ $pp_limit =~ ^$pp_name=[1-9][0-9]*$ ]] ||
        ! [ "${pp_limit#"$pp_name="}" -gt 0 ] 2>/dev/null; then
       die "prepush: cannot read a single positive decimal $pp_name from $pp_merge_build; nothing run"
@@ -222,7 +222,8 @@ prepush_rewrite() {
     pp_over="${#pp_keep[@]} kept aliases exceed the merge build's limit of $pp_max"
   elif [ ${#pp_keep[@]} -gt 0 ]; then
     printf '%s\n' "${pp_keep[@]}" >"$pp_dir/list" || die "cannot write the list in $pp_dir"
-    if ! pp_cost=$("${BASH:-bash}" tools/ci-shard.sh cost "$pp_dir/list" 2>/dev/null </dev/null) ||
+    # Its stderr is left on ours: it says why no cost was read (gh-ocannl-3274).
+    if ! pp_cost=$("${BASH:-bash}" tools/ci-shard.sh cost "$pp_dir/list" </dev/null) ||
        ! [[ $pp_cost =~ ^[0-9]+$ ]]; then
       die "prepush: tools/ci-shard.sh did not read the list's recorded cost; nothing run"
     fi
