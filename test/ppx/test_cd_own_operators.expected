@@ -1,0 +1,60 @@
+assignment: =&& =* =** =+ =- =/ =: =:&& =:* =:** =:+ =:- =:/ =:?/ =:?^ =:@- =:@^ =:|| =?/ =?^ =@- =@^ =||
+assignment: refused where the definition binds the name: true
+assignment: translated where it does not: true
+unary: cos exp exp2 id log log2 neg not recip recip_sqrt relu sat01 sin sqrt tanh uint4x32_to_prec_uniform1
+unary: refused where the definition binds the name: true
+unary: translated where it does not: true
+vector unary: uint4x32_to_prec_uniform
+vector unary: refused where the definition binds the name: true
+vector unary: translated where it does not: true
+binary: % && * ** + - -/> -?/ -?^ -@> / < <= <> = @- @^ ^^ ^^^^ add and_ div eq fst le lt max min mod_ mul ne or_ pow relu_gate sat01_gate snd sub threefry4x32_crypto threefry4x32_light ||
+binary: refused where the definition binds the name: true
+binary: translated where it does not: true
+ternary: fma mul3 where
+ternary: refused where the definition binds the name: true
+ternary: translated where it does not: true
+einsum, unary: ++ @^^
+einsum, unary: refused where the definition binds the name: true
+einsum, unary: translated where it does not: true
+einsum, binary: +* +++ @^+
+einsum, binary: refused where the definition binds the name: true
+einsum, binary: translated where it does not: true
+power: **.
+power: refused where the definition binds the name: true
+power: translated where it does not: true
+embedding: !. !..
+embedding: refused where the definition binds the name: true
+embedding: translated where it does not: true
+block comment: ~~
+block comment: refused where the definition binds the name: true
+block comment: translated where it does not: true
+an inner parameter: refused: true
+a part of a parameter's pattern: refused: true
+a match case: refused: true
+a function case: refused: true
+another case's pattern: translated: true
+under an open of any other module: refused: true
+under an open of a DSL's operators: translated: true
+under it, a name that it does not bind: refused: true
+with ~logic: refused: true
+with ~logic and captures: refused: true
+with ~projections: refused: true
+without either: refused: true
+on a tuple: refused: true
+declaring its target: refused: true
+in an operand: refused: true
+in a sequence: refused: true
+in a branch: refused: true
+in a commented block: refused: true
+a comment of several parts: refused: true
+an einsum with captures: refused: true
+in a branch of an operand: refused: true
+in a case of an operand: refused: true
+beside an unknown argument: refused: true
+beside another slot: refused: true
+twice: refused: true
+a primitive in an operand: translated: true
+a primitive that is not applied: translated: true
+an escaped call: translated: true
+a copy, beside a parameter id: translated: true
+ppx_ocannl %cd: ( **. ) stands for the operation of %cd here, and not for the ( **. ) that the definition binds. Rename your own: under a name that %cd does not have, it is called

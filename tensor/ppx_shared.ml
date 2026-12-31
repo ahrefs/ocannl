@@ -1396,20 +1396,21 @@ let generated_dsl_function e =
       Some name
   | _ -> None
 
+(* The module that [decl] opens, where that is the [O] of a DSL by its spelling. *)
+let opened_dsl_o decl =
+  match decl.popen_expr.pmod_desc with
+  | Pmod_ident
+      { txt = Ldot ((Lident ("TDSL" | "NTDSL") | Ldot (_, ("TDSL" | "NTDSL"))), "O") as o; _ } ->
+      Some o
+  | _ -> None
+
 (* [body], translated under [let open <decl>], with its generated heads taken from the opened module
    where that is the [O] of a DSL: in [NTDSL.O.(x ++ "i => ")] the user chose the DSL. Any other
    open leaves the heads alone, as the names it brings in are unknown here. A DSL opened deeper in
    [body] has already claimed its own heads. The qualified heads no longer use the [open], so it
    becomes an [open!], which is not reported as unused. *)
 let retarget_opened_dsl decl body =
-  let dsl_o = function
-    | { popen_expr = { pmod_desc = Pmod_ident { txt = Ldot (dsl, "O") as o; _ }; _ }; _ } -> (
-        match dsl with
-        | Lident ("TDSL" | "NTDSL") | Ldot (_, ("TDSL" | "NTDSL")) -> Some o
-        | _ -> None)
-    | _ -> None
-  in
-  match dsl_o decl with
+  match opened_dsl_o decl with
   | None -> (decl, body)
   | Some o ->
       let found = ref false in
@@ -1419,7 +1420,7 @@ let retarget_opened_dsl decl body =
 
           method! expression e =
             match (e.pexp_desc, generated_dsl_function e) with
-            | Pexp_open (decl, _), _ when Option.is_some (dsl_o decl) -> e
+            | Pexp_open (decl, _), _ when Option.is_some (opened_dsl_o decl) -> e
             | Pexp_ident id, Some name ->
                 found := true;
                 { e with pexp_desc = Pexp_ident { id with txt = Ldot (o, name) } }

@@ -688,6 +688,112 @@ let assign_beside =
           (Ir.Assignments.Block_comment
              ("assign_beside", (__comment_block.Ir.Assignments.asgns)))
       }
+let assign_other_name =
+  let open! NTDSL.O in
+    fun ~power dst a ->
+      let __comment_block =
+        let __cd_rhs1 = power a (NTDSL.number 2.0) in
+        Ir.Assignments.sequence
+          (let __cd_fwd1 =
+             if Tensor.is_fwd_root dst
+             then Tensor.embed_forward_code dst
+             else Ir.Assignments.empty_comp in
+           let __cd_fwd2 =
+             if Tensor.is_fwd_root __cd_rhs1
+             then Tensor.embed_forward_code __cd_rhs1
+             else Ir.Assignments.empty_comp in
+           [__cd_fwd1;
+           __cd_fwd2;
+           Ir.Assignments.to_comp
+             (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+                ~t:dst ~lhs_is_grad:false
+                ~shape_logic:(Shape.Transpose
+                                (Shape.Pointwise_un,
+                                  (__cd_rhs1.Tensor.shape)))
+                ~rhs:(Ir.Assignments.Unop
+                        {
+                          op = Ir.Ops.Identity;
+                          rhs =
+                            (Tensor.buffer_of ~is_grad:false ~is_merge:false
+                               __cd_rhs1)
+                        }))]) in
+      {
+        __comment_block with
+        Ir.Assignments.asgns =
+          (Ir.Assignments.Block_comment
+             ("assign_other_name", (__comment_block.Ir.Assignments.asgns)))
+      }
+let assign_operand =
+  let open! NTDSL.O in
+    fun ~times:( *. ) dst a ->
+      let __comment_block =
+        let __cd_rhs1 = a *. a in
+        Ir.Assignments.sequence
+          (let __cd_fwd1 =
+             if Tensor.is_fwd_root dst
+             then Tensor.embed_forward_code dst
+             else Ir.Assignments.empty_comp in
+           let __cd_fwd2 =
+             if Tensor.is_fwd_root __cd_rhs1
+             then Tensor.embed_forward_code __cd_rhs1
+             else Ir.Assignments.empty_comp in
+           [__cd_fwd1;
+           __cd_fwd2;
+           Ir.Assignments.to_comp
+             (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+                ~t:dst ~lhs_is_grad:false
+                ~shape_logic:(Shape.Transpose
+                                (Shape.Pointwise_un,
+                                  (__cd_rhs1.Tensor.shape)))
+                ~rhs:(Ir.Assignments.Unop
+                        {
+                          op = Ir.Ops.Neg;
+                          rhs =
+                            (Tensor.buffer_of ~is_grad:false ~is_merge:false
+                               __cd_rhs1)
+                        }))]) in
+      {
+        __comment_block with
+        Ir.Assignments.asgns =
+          (Ir.Assignments.Block_comment
+             ("assign_operand", (__comment_block.Ir.Assignments.asgns)))
+      }
+let assign_under_ntdsl =
+  let open! NTDSL.O in
+    fun ~pow:( **. ) dst a ->
+      let __comment_block =
+        let open NTDSL.O in
+          let __cd_rhs1 = NTDSL.O.( **. ) a 2.0 in
+          Ir.Assignments.sequence
+            (let __cd_fwd1 =
+               if Tensor.is_fwd_root dst
+               then Tensor.embed_forward_code dst
+               else Ir.Assignments.empty_comp in
+             let __cd_fwd2 =
+               if Tensor.is_fwd_root __cd_rhs1
+               then Tensor.embed_forward_code __cd_rhs1
+               else Ir.Assignments.empty_comp in
+             [__cd_fwd1;
+             __cd_fwd2;
+             Ir.Assignments.to_comp
+               (Tensor.raw_accum ~initialize_neutral:false ~accum:Ir.Ops.Arg2
+                  ~t:dst ~lhs_is_grad:false
+                  ~shape_logic:(Shape.Transpose
+                                  (Shape.Pointwise_un,
+                                    (__cd_rhs1.Tensor.shape)))
+                  ~rhs:(Ir.Assignments.Unop
+                          {
+                            op = Ir.Ops.Identity;
+                            rhs =
+                              (Tensor.buffer_of ~is_grad:false
+                                 ~is_merge:false __cd_rhs1)
+                          }))]) in
+      {
+        __comment_block with
+        Ir.Assignments.asgns =
+          (Ir.Assignments.Block_comment
+             ("assign_under_ntdsl", (__comment_block.Ir.Assignments.asgns)))
+      }
 let under_ntdsl =
   let open! TDSL.O in
     let __ocannl_body a =
@@ -756,7 +862,7 @@ module DSL_modules =
                         (fun () -> my_op a (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:208"
+                ~name:"%op function at ./test_operand_own_names.ml:223"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -775,7 +881,7 @@ module DSL_modules =
                         (fun () -> a **. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:212"
+                ~name:"%op function at ./test_operand_own_names.ml:227"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -802,7 +908,7 @@ module DSL_modules =
                 (fun () -> TDSL.neg y) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:218"
+                ~name:"%op function at ./test_operand_own_names.ml:233"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -821,7 +927,7 @@ module DSL_modules =
                         (fun () -> !. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:223"
+                ~name:"%op function at ./test_operand_own_names.ml:238"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -844,7 +950,7 @@ module DSL_modules =
                         (fun () -> a |> double))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:227"
+                ~name:"%op function at ./test_operand_own_names.ml:242"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -863,7 +969,7 @@ module DSL_modules =
                         (fun () -> a ++ "i => i"))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:232"
+                ~name:"%op function at ./test_operand_own_names.ml:247"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -879,7 +985,7 @@ module DSL_modules =
                 (fun () -> TDSL.neg (TDSL.O.einsum1 ?label:None "i => i" a)) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:236"
+                ~name:"%op function at ./test_operand_own_names.ml:251"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -898,7 +1004,7 @@ module DSL_modules =
                         (fun () -> a **. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:241"
+                ~name:"%op function at ./test_operand_own_names.ml:256"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1186,13 +1292,27 @@ let () =
    Verdict.Claims.p
      "the innermost open chooses: TDSL.O.(a ++ spec) takes one"
      (differentiable (under_tdsl leaf));
-   (let dst = NTDSL.term ~label:["dst"] () in
-    let step = assign_beside ~einsum1:relu_einsum1 dst source in
-    let (ctx, routine) =
-      Train.to_routine
-        ~requests:[((dst.Tensor.value), Materialize);
-                  ((dst.Tensor.value), Observe)] ctx Ir.Indexing.Empty step in
-    Train.run ctx routine;
-    Verdict.Claims.p "%cd: ++ beside a parameter einsum1 copies the source"
-      (Array.for_all2 Float.equal (Context.get_values ctx dst.Tensor.value)
-         [|2.;(-4.);8.;(-16.)|])))
+   (let assigns ctx what assign expected =
+      let dst = NTDSL.term ~label:["dst"] () in
+      let (ctx, routine) =
+        Train.to_routine
+          ~requests:[((dst.Tensor.value), Materialize);
+                    ((dst.Tensor.value), Observe)] ctx Ir.Indexing.Empty
+          (assign dst source) in
+      Train.run ctx routine;
+      Verdict.Claims.pf "%%cd: %s" what
+        (Array.for_all2 Float.equal (Context.get_values ctx dst.Tensor.value)
+           expected);
+      ctx in
+    let ctx =
+      assigns ctx "++ beside a parameter einsum1 copies the source"
+        (assign_beside ~einsum1:relu_einsum1) [|2.;(-4.);8.;(-16.)|] in
+    let ctx =
+      assigns ctx "a power of another name is called"
+        (assign_other_name ~power:pow) relu in
+    let ctx =
+      assigns ctx "an operator in an operand is called"
+        (assign_operand ~times:pow) neg_relu in
+    ignore
+      (assigns ctx "under NTDSL.O, **. is the DSL's"
+         (assign_under_ntdsl ~pow) [|4.;16.;64.;256.|])))

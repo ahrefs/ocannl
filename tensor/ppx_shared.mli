@@ -163,7 +163,8 @@ val recognize_concat : expression -> concat_form option
 
 val replaced_operator : expression -> string option
 (** The operator that an application applies, if [%op] replaces it by the DSL's own whatever the
-    name is bound to: an einsum form's, [!.], [!..], [**.], [|>] or [++^]. *)
+    name is bound to: an einsum form's, [!.], [!..], [**.], [|>] or [++^]. [%cd] replaces the same
+    ones but the last two. *)
 
 val einsum_captures : loc:location -> einsum_form -> value_binding list * expression option
 (** {!collect_capture_labels} of the form's capture list, if any; call it before translating the
@@ -240,6 +241,9 @@ val dsl_o_op : loc:location -> dsl_name:string -> string -> expression
 val dsl_function_names : string list
 (** The other names [Operation.Make_DSL.O] and [Operation.Make_DSL] both bind: those that are
     neither in {!operators} nor primitives of [%op]. *)
+
+val opened_dsl_o : open_declaration -> longident option
+(** The module that a [let open] opens, where it is spelled as the [O] of a [TDSL] or [NTDSL]. *)
 
 val retarget_opened_dsl : open_declaration -> expression -> open_declaration * expression
 (** A [let open] and its translated body: where the opened module is the [O] of a [TDSL] or [NTDSL],

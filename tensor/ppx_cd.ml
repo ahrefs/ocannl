@@ -928,10 +928,11 @@ let combine_branches ~loc ~form ~rebuild results =
       }
 
 (** Helper function to translate cases (for Pexp_match and Pfunction_cases). *)
-let translate_cases ~bad_pun_hints ~proj_in_scope transl cases =
+let translate_cases ~bad_pun_hints ~own ~proj_in_scope transl cases =
   List.unzip
-  @@ List.map cases ~f:(fun ({ pc_rhs; _ } as c) ->
-      let res = transl ~bad_pun_hints ~proj_in_scope pc_rhs in
+  @@ List.map cases ~f:(fun ({ pc_lhs; pc_rhs; _ } as c) ->
+      let own = Set.union own (collect_pat_idents pc_lhs) in
+      let res = transl ~bad_pun_hints ~own ~proj_in_scope pc_rhs in
       (res, { c with pc_rhs = res.expr }))
 
 let table_keys tbl =
@@ -1460,6 +1461,9 @@ type assignment_form =
       accu_op : string;
       lhs : expression;
       operation : string operation;
+      operator : string option;
+          (** The operator of [operation], or [None] where the source spells none: the right-hand
+              side is then copied, by the operation [id]. *)
       annotation : annotation;
     }
   | Set_vec of { lhs : expression; op : string; rhs : expression; projections : expression option }
@@ -1469,7 +1473,16 @@ type assignment_form =
 let recognize_assignment ~proj_in_scope expr =
   match expr with
   | [%expr [%e? { pexp_desc = Pexp_ident { txt = Lident accu_op; _ }; _ }] [%e? lhs] [%e? rhs]] -> (
-      let accum operation annotation = Some (Accum { accu_op; lhs; operation; annotation }) in
+      let accum operation annotation =
+        let operator =
+          match operation with Unary { op; _ } | Binary { op; _ } | Ternary { op; _ } -> Some op
+        in
+        Some (Accum { accu_op; lhs; operation; operator; annotation })
+      in
+      let copy annotation rhs =
+        Some
+          (Accum { accu_op; lhs; operation = Unary { op = "id"; rhs }; operator = None; annotation })
+      in
       let is_assignment = is_assignment accu_op in
       let is_vec_assignment op = String.equal accu_op "=:" && Hashtbl.mem vec_unary_ops op in
       let logic_annotation logic = Logic (Option.value_exn (logic_spec logic)) in
@@ -1520,7 +1533,7 @@ let recognize_assignment ~proj_in_scope expr =
         when is_vec_assignment op && proj_in_scope ->
           Some (Set_vec { lhs; op; rhs; projections = None })
       | [%expr [%e? rhs] ~projections:[%e? projections]] ->
-          accum (Unary { op = "id"; rhs }) (Projections (Some projections))
+          copy (Projections (Some projections)) rhs
       | [%expr
           [%e? { pexp_desc = Pexp_ident { txt = Lident op; _ }; _ }]
             ([%e? rhs1], [%e? rhs2])
@@ -1577,21 +1590,66 @@ let recognize_assignment ~proj_in_scope expr =
       | [%expr [%e? { pexp_desc = Pexp_ident { txt = Lident op; _ }; _ }] [%e? rhs]]
         when is_assignment && Hashtbl.mem unary_ops op ->
           accum (Unary { op; rhs }) unannotated
-      | _ when is_assignment -> accum (Unary { op = "id"; rhs }) unannotated
+      | _ when is_assignment -> copy unannotated rhs
       | _ -> None)
   | _ -> None
+
+(* The operators that [%cd] replaces by its own, whatever their names are bound to: those of an
+   assignment form, and those of an application that [translate] rewrites. Every other operator or
+   primitive keeps its name, which OCaml resolves. *)
+let replaced_in_assignment = function
+  | Set_vec { op; _ } -> [ "=:"; op ]
+  | Accum { accu_op; operator; _ } ->
+      List.filter [ accu_op ] ~f:(Hashtbl.mem assignment_ops)
+      @ List.filter (Option.to_list operator) ~f:is_primitive_op
+
+let replaced_in_application = function
+  | [%expr
+      ~~([%e? { pexp_desc = Pexp_constant (Pconst_string _) | Pexp_apply _; _ }];
+         [%e? _])] ->
+      Some "~~"
+  | expr -> (
+      match replaced_operator expr with
+      | Some name
+        when String.equal name "|>"
+             || String.equal name Einsum_parser.concat_operator_with_generated_specs ->
+          None
+      | name -> name)
+
+exception Own_operator of expression
+
+(* Replacing [name] would ignore the definition's own binding of it without a word (gh-ocannl-3227).
+   Most of these operators are no calls in [%cd]: they select the operation of an assignment, whose
+   operands are tensor nodes. So none is called, and one rule covers all. The error takes the place
+   of the whole definition: what surrounds the operator would add errors about the projections of an
+   operand that has none, in front of this one. *)
+let refuse_own_operator ~loc name =
+  let name = if is_operator name then Printf.sprintf "( %s )" name else name in
+  raise
+    (Own_operator
+       (Ast_builder.Default.pexp_extension ~loc
+       @@ Location.error_extensionf ~loc
+            "ppx_ocannl %%cd: %s stands for the operation of %%cd here, and not for the %s that \
+             the definition binds. Rename your own: under a name that %%cd does not have, it is \
+             called"
+            name name))
+
+(* Whether the [O] of a DSL binds [name], for a name in the tables of [%cd]. *)
+let bound_by_dsl_o name =
+  Hashtbl.mem operators name || Ppx_op.is_op_primitive name
+  || List.mem dsl_function_names name ~equal:String.equal
 
 let process_assignment ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope = function
   | Set_vec { lhs; op; rhs; projections } ->
       process_vec_unop ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~lhs ~vec_un_op:op ~rhs
         ?projections ~proj_in_scope:true ()
-  | Accum { accu_op; lhs; operation; annotation = Projections projections } ->
+  | Accum { accu_op; lhs; operation; operator = _; annotation = Projections projections } ->
       process_accum_op ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~accu_op ~lhs ~operation
         ?projections ~proj_in_scope:true ()
-  | Accum { accu_op; lhs; operation; annotation = Logic logic } ->
+  | Accum { accu_op; lhs; operation; operator = _; annotation = Logic logic } ->
       process_logic_accum ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op
         ~lhs ~operation (Some logic)
-  | Accum { accu_op; lhs; operation; annotation = Derived } ->
+  | Accum { accu_op; lhs; operation; operator = _; annotation = Derived } ->
       process_logic_accum ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope ~accu_op
         ~lhs ~operation None
 
@@ -1647,10 +1705,12 @@ let attach_logic_captures rhs =
 let translate ?ident_label (expr : expression) : result =
   let punned = Hashtbl.create (module String) in
   let fresh_ident = make_fresh_ident expr in
-  let rec transl ~bad_pun_hints ~proj_in_scope (expr : expression) : result =
+  (* [own]: the names that the enclosing parameters and patterns bind. [bad_pun_hints] holds those
+     of the parameters only, as a pattern's variable may label a tensor. *)
+  let rec transl ~bad_pun_hints ~own ~proj_in_scope (expr : expression) : result =
     let loc = expr.pexp_loc in
     let default_result = { vbs = no_vbs; typ = Tensor; slot = Undet; expr } in
-    let loop = transl ~bad_pun_hints in
+    let loop = transl ~bad_pun_hints ~own in
     let process_assignment =
       process_assignment ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~proj_in_scope
     in
@@ -1677,6 +1737,8 @@ let translate ?ident_label (expr : expression) : result =
             Ast_builder.Default.pexp_extension ~loc
             @@ Location.error_extensionf ~loc "%%oc expects a single expression";
         }
+    | _ when Option.exists (replaced_in_application expr) ~f:(Set.mem own) ->
+        refuse_own_operator ~loc (Option.value_exn (replaced_in_application expr))
     (* A numeric literal; a type annotation [(2.0 : rgb)] (a bare type constructor name) sets the
        output dimension basis of its size-1 axis. *)
     | _ when Option.is_some (recognize_numeric_literal expr) ->
@@ -2078,8 +2140,11 @@ let translate ?ident_label (expr : expression) : result =
                       [%e comment_expr].Ir.Assignments.asgns );
               }];
         }
-    | _ when Option.is_some (recognize_assignment ~proj_in_scope expr) ->
-        process_assignment (Option.value_exn (recognize_assignment ~proj_in_scope expr))
+    | _ when Option.is_some (recognize_assignment ~proj_in_scope expr) -> (
+        let form = Option.value_exn (recognize_assignment ~proj_in_scope expr) in
+        match List.find (replaced_in_assignment form) ~f:(Set.mem own) with
+        | Some name -> refuse_own_operator ~loc name
+        | None -> process_assignment form)
     | [%expr [%e? expr1] [%e? expr2] [%e? expr3]] ->
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
@@ -2122,24 +2187,25 @@ let translate ?ident_label (expr : expression) : result =
                 true
             | _ -> false)
         in
-        let bad_pun_hints =
+        let params =
           Set.union_list (module String)
-          @@ bad_pun_hints
-             :: List.map args ~f:(fun arg ->
-                 match arg.pparam_desc with
-                 | Pparam_val (_, _, pat) -> collect_pat_idents pat
-                 | _ -> Set.empty (module String))
+          @@ List.map args ~f:(fun arg ->
+              match arg.pparam_desc with
+              | Pparam_val (_, _, pat) -> collect_pat_idents pat
+              | _ -> Set.empty (module String))
         in
+        let bad_pun_hints = Set.union bad_pun_hints params in
+        let own = Set.union own params in
         (* Dimension captures are bound per call, at the top of the body (gh-ocannl-1507). *)
-        let transl_bind_captures ~bad_pun_hints ~proj_in_scope body =
-          let res = transl ~bad_pun_hints ~proj_in_scope body in
+        let transl_bind_captures ~bad_pun_hints ~own ~proj_in_scope body =
+          let res = transl ~bad_pun_hints ~own ~proj_in_scope body in
           let vbs, expr = bind_captures ~loc res.vbs res.expr in
           { res with vbs; expr }
         in
         let result =
           match body with
           | Pfunction_body body ->
-              let res = transl_bind_captures ~bad_pun_hints ~proj_in_scope body in
+              let res = transl_bind_captures ~bad_pun_hints ~own ~proj_in_scope body in
               {
                 res with
                 typ = Function;
@@ -2148,7 +2214,7 @@ let translate ?ident_label (expr : expression) : result =
               }
           | Pfunction_cases (cases, loc, attrs) ->
               let results, transformed_cases =
-                translate_cases ~bad_pun_hints ~proj_in_scope transl_bind_captures cases
+                translate_cases ~bad_pun_hints ~own ~proj_in_scope transl_bind_captures cases
               in
               let vbs = reduce_vbss (List.map results ~f:(fun r -> r.vbs)) in
               let slot = agreed_slot (List.map results ~f:(fun r -> r.slot)) in
@@ -2235,7 +2301,7 @@ let translate ?ident_label (expr : expression) : result =
           expr = [%expr if [%e expr1] then [%e res2.expr] else Ir.Assignments.empty_comp];
         }
     | { pexp_desc = Pexp_match (expr1, cases); _ } ->
-        let results, _ = translate_cases ~bad_pun_hints ~proj_in_scope transl cases in
+        let results, _ = translate_cases ~bad_pun_hints ~own ~proj_in_scope transl cases in
         let rebuild rhses =
           let cases = List.map2_exn cases rhses ~f:(fun c pc_rhs -> { c with pc_rhs }) in
           { expr with pexp_desc = Pexp_match (expr1, cases) }
@@ -2252,7 +2318,13 @@ let translate ?ident_label (expr : expression) : result =
                   declaration { ident } or bind outside the %%cd payload";
         }
     | { pexp_desc = Pexp_open (decl, expr1); _ } ->
-        let res1 = loop ~proj_in_scope expr1 in
+        (* Under [NTDSL.O], a name that [O] binds is the DSL's again. What another module binds is
+           unknown here. *)
+        let own =
+          if Option.is_some (opened_dsl_o decl) then Set.filter own ~f:(Fn.non bound_by_dsl_o)
+          else own
+        in
+        let res1 = transl ~bad_pun_hints ~own ~proj_in_scope expr1 in
         let wrap inner =
           let decl, inner = retarget_opened_dsl decl inner in
           { expr with pexp_desc = Pexp_open (decl, inner) }
@@ -2272,7 +2344,11 @@ let translate ?ident_label (expr : expression) : result =
         in
         { default_result with typ = Unknown; slot; expr = substitute_named_form_spec expr }
   in
-  let res = transl ~proj_in_scope:false ~bad_pun_hints:(Set.empty (module String)) expr in
+  let no_names = Set.empty (module String) in
+  let res =
+    try transl ~proj_in_scope:false ~bad_pun_hints:no_names ~own:no_names expr
+    with Own_operator error -> { vbs = no_vbs; typ = Error; slot = Undet; expr = error }
+  in
   match (res.typ, ident_label) with
   | Code { is_commented = false }, Some string_expr ->
       let loc = res.expr.pexp_loc in
