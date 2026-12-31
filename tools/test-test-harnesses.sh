@@ -1316,6 +1316,9 @@ export LC_ALL=C
 . "$ABORT_SUPPORT"
 harness_args "$@"
 harness_scratch dispatcher-missing-command
+# The dispatcher's own check is the subject: no hook of the harness's shell
+# (scripts/harness-support.sh), as under Bash 3.2.
+unset -f command_not_found_handle
 exercise() {
   case $MISSING_FORM in
     script) ocannl_fixture_undefined_function ;;

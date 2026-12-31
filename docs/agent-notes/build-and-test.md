@@ -1364,9 +1364,13 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   it (gh-ocannl-2401). For a Bash script that must preserve those descriptors, a `/bin/sh`
   launcher can use `exec bash` to retain PATH lookup and the caller's descriptors.
 - A shell member can reach `finish` after a leg tries to run a missing command
-  (gh-ocannl-2331). The dispatcher checks the member's output using the diagnostic
-  forms in `tools/test-harnesses.sh`'s header, since Bash 3.2 has no
-  `command_not_found_handle`. The self-test keeps the leg's passing verdict and
+  (gh-ocannl-2331, gh-ocannl-3290), and two checks catch it. `harness_scratch` installs
+  Bash's `command_not_found_handle`, so `finish` FAILs the leg by name, also in a
+  harness run by itself and where the leg captured its stderr. The comment beside it in
+  `scripts/harness-support.sh` says what it covers and how a leg expects a missing
+  command. Bash 3.2 has no such hook, so a harness run by itself under it stays green;
+  the dispatcher checks the member's output using the diagnostic forms in
+  `tools/test-harnesses.sh`'s header. Its self-test keeps the leg's passing verdict and
   checks that both widths fail the member anyway, with a no-check control.
   In the command-substitution case the successful outer `printf` masks the
   missing function's exit status, as the original harness did.

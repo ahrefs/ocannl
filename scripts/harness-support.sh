@@ -559,6 +559,7 @@ finish() {
   harness_finished=1
   harness_leg_clock
   harness_header_unclaimed
+  harness_missing_commands
   harness_print_listing
   echo
   if [ "$harness_list" = 1 ]; then
@@ -622,6 +623,38 @@ harness_cleanup() {
   # Exit explicitly so an unfinished successful command cannot read as green.
   exit "$rc"
 }
+# A call of a name that is no command fails the harness (gh-ocannl-3290): a
+# misspelled check otherwise returns 127, which a leg body discards, and the
+# harness ends green. Bash runs this handler for such a name in the harness's
+# own shell and every subshell of it, so it records the call in the scratch
+# directory, whatever the leg does with the status and stderr, and finish turns
+# each recorded call into a FAIL naming the leg, the name and the line.
+# It then says and returns what Bash does without a handler.
+# Covered: a bare name, from harness_scratch on. Not covered: a path
+# (./missing), `exec NAME`, a program a leg launches (a child bash gets no
+# handler, so a subject may meet a missing command), and a harness that calls
+# no harness_scratch. A leg that expects a missing command in its own shell
+# calls it as `(unset -f command_not_found_handle; NAME)`.
+# Bash 3.2 has no such hook: there only a run through tools/test-harnesses.sh
+# catches the call, from the member's stderr, and a harness run by itself, or a
+# leg that captures its stderr, stays green.
+harness_catch_missing_commands() {
+  command_not_found_handle() { # NAME [ARG...]
+    printf '%s\t%q\t%s line %s\n' "${harness_leg_current:-(before any gate)}" "$1" \
+      "${BASH_SOURCE[1]##*/}" "${BASH_LINENO[0]}" >>"$harness_scratch_dir/.harness-missing-commands"
+    printf '%s: line %s: %s: command not found\n' "${BASH_SOURCE[1]}" "${BASH_LINENO[0]}" "$1" >&2
+    return 127
+  }
+}
+harness_missing_commands() { # finish: one FAIL for each recorded call site
+  local record=${harness_scratch_dir:-}/.harness-missing-commands leg name site seen=$'\n'
+  [ -n "${harness_scratch_dir:-}" ] && [ -s "$record" ] || return 0
+  while IFS=$'\t' read -r leg name site; do
+    case $seen in *$'\n'"$leg $name $site"$'\n'*) continue ;; esac
+    seen=$seen"$leg $name $site"$'\n'
+    report 1 "$leg: called $name, which is no command" "$site; what it was to check never ran"
+  done <"$record"
+}
 harness_scratch() { # scratch prefix
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/$1.XXXXXX" 2>/dev/null) || TMP=
   if [ -z "$TMP" ] || [ ! -d "$TMP" ]; then
@@ -629,6 +662,7 @@ harness_scratch() { # scratch prefix
     exit 2
   fi
   harness_scratch_dir=$TMP
+  harness_catch_missing_commands
   # INT and TERM are trapped BEFORE EXIT, and the order is load-bearing
   # (gh-ocannl-2242). Setting an EXIT trap makes Bash install its own deferring
   # handler on each terminating signal not yet trapped, and record THAT handler

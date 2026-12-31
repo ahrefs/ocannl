@@ -5,7 +5,8 @@
 # themselves or are abandoned at a failed errexit check, legs that declare
 # themselves not applicable (and the shapes of that declaration it refuses),
 # a scratch directory removed inside a leg, the default TERM its subshells
-# take, top-level clearing of enclosing FLEET_LEG_* receipt variables, the
+# take, a leg calling a name that is no command,
+# top-level clearing of enclosing FLEET_LEG_* receipt variables, the
 # shared fake-dune argv prelude, harness_has/harness_lacks word assertions, and
 # reason-specific rejection.
 # Usage: scripts/test-harness-support.sh [--keep] [--help]
@@ -112,6 +113,21 @@ case $MODE in
     harness_leg_run '1: a leg whose child removes the scratch directory' vanish
     harness_leg_run '2: a leg after it' after
     harness_leg_run_errexit '3: an errexit leg whose child removes it' vanish ;;
+  missing-command)
+    # Each body calls a check that does not exist and passes the one after it:
+    # in sight, twice at one line, with its stderr and status thrown away, and
+    # from an `if` gate.
+    seen() { for turn in 1 2; do chek_seen "$turn"; done; report 0 'seen body'; }
+    hidden() { got=$(chek_hidden 2>/dev/null) || :; report 0 'hidden body'; }
+    harness_leg_run '1: a check in sight' seen
+    harness_leg_run '2: a check out of sight' hidden
+    if harness_leg '3: a gated check'; then chek_gated; report 0 'gated body'; fi ;;
+  missing-expected)
+    # The two ways a leg may meet a missing command on purpose.
+    subject() { rc=0; bash -c 'no_such_tool' 2>"$TMP/err" || rc=$?; report "$((rc != 127))" 'subject body'; }
+    own() { rc=0; (unset -f command_not_found_handle; no_such_tool) 2>"$TMP/err" || rc=$?; report "$((rc != 127))" 'own body'; }
+    harness_leg_run '1: a program that lacks a command' subject
+    harness_leg_run '2: a missing command expected in the leg itself' own ;;
   subshell-term)
     # A subshell TERMs itself, then a witness, in one kill builtin (gh-ocannl-2242).
     # At its default, TERM ends the subshell inside its first kill(2), and the
@@ -594,6 +610,46 @@ errexit_probe 'theta' --only '#even'; rc=$?
 if [ "$rc" = 0 ] && grep -qx 'FILTERED  eta leg #odd' "$TMP/out" && grep -qx '  RAN   theta leg #even' "$TMP/out"; then
   report 0 'harness_leg_run_errexit gates a body as harness_leg does'
 else report 1 'harness_leg_run_errexit gates a body as harness_leg does' "exit $rc; $(cat "$TMP/out")"; fi
+# A leg that calls a name which is no command ends the harness red, named with
+# its leg and line, though every check that ran passed (gh-ocannl-3290); a leg
+# that expects a missing command stays green. The twin without the hook ends
+# green on the same legs, and so does Bash 3.2, which has none: there
+# tools/test-harnesses.sh reads the member's stderr instead.
+missing_support=$TMP/no-hook-support.sh
+sed '/^  harness_catch_missing_commands$/d' "$HERE/harness-support.sh" >"$missing_support"
+missing_probe() { # SUPPORT red|green LABEL
+  local rc=0 failed ok=0
+  SUPPORT=$1 LC_ALL=C MODE=missing-command probe || rc=$?
+  failed=$(grep '^FAIL  ' "$TMP/out")
+  grep -qx '.*probe.sh: line [0-9]*: chek_seen: command not found' "$TMP/out" &&
+    [ "$(grep -cx 'PASS  \(seen\|hidden\|gated\) body' "$TMP/out")" = 3 ] || ok=1
+  case $2 in
+    red)
+      [ "$rc" = 1 ] && grep -qx '3 leg(s) failed (0 skipped)' "$TMP/out" &&
+        grep -qx '      probe.sh line [0-9]*; what it was to check never ran' "$TMP/out" &&
+        [ "$failed" = 'FAIL  1: a check in sight: called chek_seen, which is no command
+FAIL  2: a check out of sight: called chek_hidden, which is no command
+FAIL  3: a gated check: called chek_gated, which is no command' ] || ok=1 ;;
+    green) [ "$rc" = 0 ] && [ -z "$failed" ] && grep -qx 'all legs passed (0 skipped)' "$TMP/out" || ok=1 ;;
+  esac
+  report "$ok" "$3" "exit $rc; $(cat "$TMP/out")"
+}
+if [ "$(bash -c 'echo "${BASH_VERSINFO[0]}"')" -ge 4 ]; then
+  missing_probe "$SUPPORT" red 'a leg calling a name that is no command ends the harness red, named'
+else
+  missing_probe "$SUPPORT" green 'Bash 3.2 has no missing-command hook: a harness run by itself stays green'
+fi
+if cmp -s "$HERE/harness-support.sh" "$missing_support"; then
+  report 1 'without the hook a missing command passes (negative control)' 'the hook could not be cut out of harness-support.sh'
+else
+  missing_probe "$missing_support" green 'without the hook a missing command passes (negative control)'
+fi
+rc=0
+MODE=missing-expected probe || rc=$?
+if [ "$rc" = 0 ] && [ "$(grep -cx 'PASS  \(subject\|own\) body' "$TMP/out")" = 2 ] \
+   && grep -qx 'all legs passed (0 skipped)' "$TMP/out"; then
+  report 0 'a leg that expects a missing command passes'
+else report 1 'a leg that expects a missing command passes' "exit $rc; $(cat "$TMP/out")"; fi
 # A leg that declares itself not applicable (gh-ocannl-1839) is counted
 # apart from skips, printed with its reason, and ends its body; a strict run
 # with no list passes it, while the plain skip beside it is still refused --
