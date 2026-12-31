@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -265,10 +266,10 @@ with tempfile.TemporaryDirectory() as scratch:
           set(manifest["kernel_compilers"]) == {"slow", "fast"}
           and all(len(c.get("sha256", "")) == 64 and os.path.isfile(c["resolved"])
                   for c in manifest["kernel_compilers"].values()))
-    with unittest.mock.patch.object(bc.cells, "sha256", side_effect=PermissionError(13, "denied")):
-        unreadable = bc.cells.kernel_compiler(str(probe), env, scratch / "unused")
+    with unittest.mock.patch.object(bc.cells, "sha256", side_effect=PermissionError(13, "denied")) as read:
+        unreadable = bc.cells.kernel_compiler(shlex.quote(str(probe)), env, scratch / "unused")
     claim("a kernel compiler that cannot be read is recorded as unknown",
-          unreadable.get("error", "").endswith("cannot be read: denied"))
+          read.call_count == 1 and unreadable.get("error", "").endswith("cannot be read: denied"))
     claim("no cell resolved a setting from the environment or a config file",
           all(e["source"] in ("commandline", "default")
               for r in records for e in r["config"].values()))
@@ -320,9 +321,10 @@ with tempfile.TemporaryDirectory() as scratch:
         raise SystemExit("an unknown arm started a run")
 
     # --- A time budget (gh-ocannl-3185), on a clock only the cells move. ----------------------------
-    def budgeted(out, cost, *argv, stop_at=None, finish=0):
+    def budgeted(out, cost, *argv, stop_at=None, finish=0, partial=False):
         """`main` in this process over real cells, where cell `i` takes `cost(i)` seconds and each
-        arm's compiler lookup `finish`."""
+        arm's compiler lookup `finish`. A `partial` run's first cell times out before it reads the
+        compiler setting."""
         clock, ran = [1000.0], []
         run_in_group = bc.cells.run_in_group
 
@@ -333,6 +335,14 @@ with tempfile.TemporaryDirectory() as scratch:
             if len(ran) == stop_at:
                 raise KeyboardInterrupt
             status = run_in_group(cmd, *rest)
+            if partial and not ran:
+                stderr = Path(rest[-1].name)
+                lines = stderr.read_text().splitlines(keepends=True)
+                kept = [l for l in lines if '"cc_backend_compiler_command"' not in l]
+                if len(kept) != len(lines) - 1:
+                    raise SystemExit("FAIL: the probe did not record its compiler setting once")
+                stderr.write_text("".join(kept))
+                status = "timeout"
             clock[0] += cost(len(ran))
             ran.append(cmd)
             return status
@@ -580,6 +590,16 @@ with tempfile.TemporaryDirectory() as scratch:
                       and "| probe | fast | 6 | 0.500 |" in p.stdout
                       and "is incomplete: 4 of 8 planned cells have no record" in p.stdout
                       for p in pools))
+    # The probe stands in for a stated compiler: any file but the default one.
+    stated_compiler = ("--rounds", "4", "--",
+                       f"--ocannl_cc_backend_compiler_command={shlex.quote(str(probe))}")
+    budgeted("compiler_whole", lambda _: 5, *stated_compiler)
+    budgeted("compiler_partial", lambda _: 5, *stated_compiler, stop_at=6, partial=True)
+    pool = report_dirs("compiler_whole", "compiler_partial")
+    claim("a first cell that stopped before it read its compiler setting does not settle the arm's",
+          json.loads((scratch / "compiler_partial/manifest.json").read_text())
+          .get("kernel_compilers", {}).get("slow", {}).get("resolved") == os.path.realpath(probe)
+          and pool.returncode == 1 and "timed out" in pool.stdout)
     # Two arms: the first cell is one arm's, so the other's compiler is not known yet.
     for n in (0, 1):
         for twin_run in ("", "_twin"):

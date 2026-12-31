@@ -96,7 +96,7 @@ environments, stated files by content, the host, the runtime controls, the toolc
 kernel compilers, the cell cap, a key this reader does not know. `POOL_FREE` lists what may differ,
 and why. An executable is compared as the file each arm ran, whichever option named it. An arm that resolved a library setting differently in two runs is refused too, and so is
 one run given twice. A refusal names what differs and exits 2. A run with cells missing is pooled as
-a fault. On a C backend an arm's kernel compiler is recorded after the arm's first cell
+a fault. On a C backend an arm's kernel compiler is recorded after the arm's first clean cell
 (gh-ocannl-3277), so a run cut off before every arm had one is refused.
 Boundary: what no manifest records
 is not compared -- the driver version, the device's state, the values of the other environment
@@ -868,8 +868,9 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
                                         if a["label"] in compilers}
 
     def after_cell(rec):
-        # Not left to the end of the run: a run cut off later is pooled only if it names them.
-        if args.backend in cells.C_BACKENDS and rec["config"] and rec["arm"] not in compilers:
+        # Not left to the end of the run: a run cut off later is pooled only if it names them. From
+        # a clean cell: one that failed may have stopped before it read which compiler it was given.
+        if args.backend in cells.C_BACKENDS and rec["ok"] and rec["arm"] not in compilers:
             fingerprint([a for a in arms if a["label"] == rec["arm"]], [rec])
             write_manifest(out, manifest)
 
@@ -885,7 +886,7 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
     if not records:
         sys.exit(f"{DRIVER}: --budget {args.budget:g} s was used up before the first pair of rounds; "
                  "no cell was run")
-    if args.backend in cells.C_BACKENDS:  # the arms none of whose cells left a configuration
+    if args.backend in cells.C_BACKENDS:  # the arms none of whose cells was clean
         fingerprint([a for a in arms if a["label"] not in compilers], records)
     if deadline is not None:
         # The manifest states the rounds that were run, as its readers take it to. Until here it
