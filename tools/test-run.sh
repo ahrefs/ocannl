@@ -241,10 +241,19 @@
 # directory, or its `dune` file, is every per-test alias of that directory.
 # It asks `dune show aliases` (building nothing) under the worktree lock, as
 # `affected` does. The output is a valid --targets-file: a `# FAMILY` comment
-# line, then one `@DIR/ALIAS` per line. It reads names, not the build graph:
-# a helper module or an inline-test library's source names no test, and is
-# reported on stderr with a pointer to `affected --files`, which follows the
-# graph. Exit 0, every PATH found; 1, some PATH found nothing (the others are
+# line, then one `@DIR/ALIAS` per line.
+# A file is also its executable DIR/NAME.exe, whose other rules need not share
+# its name (gh-ocannl-3230): every stanza of this tree's dune files that names
+# it is followed, through the files its rule writes, to the per-test aliases
+# that check them, and a rule that reaches none (`@bin-smoke`, a generated
+# source) is named on stderr. Read: rule, alias, test and inline-test library
+# stanzas, `subdir` included, and in them literal paths, relative to the
+# stanza's directory. NOT read: a path spelled through a variable or matched by
+# a glob, an alias another alias depends on, a module the executable links. A
+# dune file that does not read (an `include`) is named on stderr.
+# For anything past that -- a helper module or an inline-test library's source
+# names no test, and is reported on stderr -- `affected --files` follows the
+# build graph. Exit 0, every PATH found; 1, some PATH found nothing (the others are
 # listed); 2, refused (a path outside the worktree or in no directory, a
 # listing that did not read as dune's, a run holding the worktree).
 #
@@ -1442,6 +1451,88 @@ alias_disabled_perl='
     print "$key\t", (grep { !$_ } @{ $owners{$key} }) ? 0 : 1, "\n";
   }
 '
+# The rules that run a test's executable under another name (gh-ocannl-3230);
+# the header of `aliases` states what is read. Input: the executables, `--`,
+# the dune files. Output, tab-separated: "> EXE DIR ALIAS", a per-test alias
+# reached; "! EXE NOTE", a rule that reaches none; "? FILE", a file not read.
+alias_runs_perl='
+  my (%exe, %readers);
+  while (@ARGV) { my $e = shift @ARGV; last if $e eq "--"; $exe{$e} = 1 }
+  sub at_dir { # DIR PATH: the path from the root
+    my ($dir, $path) = @_;
+    my @at;
+    for (split m{/}, "$dir/$path") {
+      next if $_ eq "" || $_ eq ".";
+      if ($_ eq ".." && @at && $at[-1] ne "..") { pop @at } else { push @at, $_ }
+    }
+    return join "/", @at;
+  }
+  my $walk;
+  $walk = sub {
+    my ($file, $dir, $forms) = @_;
+    for my $s (@$forms) {
+      next unless ref $s && @$s && !ref $s->[0];
+      my ($kind, @fields) = @$s;
+      if ($kind eq "subdir") { $walk->($file, at_dir($dir, shift @fields) || ".", \@fields); next }
+      next unless $kind =~ /^(?:rule|alias|tests?|library)$/;
+      my (@aliases, @targets, %reads, $inline);
+      my $read;
+      $read = sub {
+        my ($x) = @_;
+        # Every path-shaped word of an atom: %{dep:P}, a bare P, a shell line.
+        unless (ref $x) { $reads{at_dir($dir, $_)} = 1 for $x =~ m{[A-Za-z0-9_.+/-]+}g; return }
+        my ($head, @args) = @$x;
+        # An action may name its targets where the rule does not.
+        my $to = !defined $head || ref $head ? undef
+          : $head =~ /^(?:with-(?:stdout|stderr|outputs)-to|write-file)$/ ? $args[0]
+          : $head =~ /^copy#?$/ ? $args[1] : undef;
+        push @targets, at_dir($dir, $to) if defined $to && !ref $to && $to !~ /%/;
+        $read->($_) for @$x;
+      };
+      for my $f (@fields) {
+        my ($head, @args) = ref $f ? @$f : ($f);
+        $head = "" if !defined $head || ref $head;
+        if ($head =~ /^alias(?:es)?$/ || ($kind eq "alias" && $head eq "name")) { push @aliases, @args }
+        elsif ($head =~ /^names?$/) { push @aliases, map { "runtest-$_" } @args }
+        elsif ($head =~ /^targets?$/) { push @targets, map { at_dir($dir, ref $_ ? $_->[1] : $_) } @args }
+        else { $inline = 1 if $head eq "inline_tests"; $read->($f) }
+      }
+      next if $kind eq "library" && !$inline;
+      my $r = { file => $file, dir => $dir, aliases => \@aliases, targets => \@targets, reads => \%reads };
+      push @{ $readers{$_} }, $r for keys %reads;
+    }
+  };
+  while (defined(my $f = shift @ARGV)) {
+    my $forms = eval { read_dune($f) };
+    unless ($forms) { print "?\t$f\n"; next }
+    $walk->($f, $f =~ m{^(.*)/[^/]+$} ? $1 : ".", $forms);
+  }
+  for my $exe (sort keys %exe) {
+    for my $run (@{ $readers{$exe} || [] }) {
+      my (%seen, $found);
+      my @queue = ($run);
+      while (my $r = shift @queue) {
+        next if $seen{$r}++;
+        for (grep { /^(?:runtest|slow|train)-/ } @{ $r->{aliases} }) {
+          print ">\t$exe\t$r->{dir}\t$_\n";
+          $found = 1;
+        }
+        push @queue, map { @{ $readers{$_} || [] } } @{ $r->{targets} };
+      }
+      next if $found;
+      my @what = ((map { "alias $_" } @{ $run->{aliases} }), (map { "target $_" } @{ $run->{targets} }));
+      print "!\t$exe\t$run->{file} (", join(", ", @what) || "default alias", ")\n";
+    }
+  }
+'
+alias_exe() { if [ "$1" = . ]; then printf '%s.exe\n' "$2"; else printf '%s/%s.exe\n' "$1" "$2"; fi; } # DIR NAME
+alias_runs() { # exe...: alias_runs_perl over this tree's dune files
+  local files=() f
+  while IFS= read -r -d '' f; do
+    [ ! -f "$f" ] || files+=("${f#./}")
+  done < <(alias_dune_files)
+  perl -e "$dune_reader_perl $alias_runs_perl" "$@" -- ${files[@]+"${files[@]}"}
+}
 alias_disabled_for() { # recursive dir name; every matching owner must be disabled
   local rec=$1 d=$2 name=$3
   awk -F '\t' -v rec="$rec" -v d="$d" -v name="$name" '
@@ -5171,8 +5262,17 @@ case $sub in
     trap 'rm -rf "$run_dir"' EXIT
     # promotion_bounded's bound: each listing query gets at most 30 s.
     cap=0
-    al_uniq=()
-    for al_dir in "${al_dirs[@]}"; do
+    al_exes=() i=0
+    while [ "$i" -lt "${#al_paths[@]}" ]; do
+      [ "${al_names[$i]}" = '*' ] || al_exes+=("$(alias_exe "${al_dirs[$i]}" "${al_names[$i]}")")
+      i=$((i + 1))
+    done
+    : >"$run_dir/ran"
+    [ ${#al_exes[@]} -eq 0 ] || alias_runs "${al_exes[@]}" >"$run_dir/ran" ||
+      die "aliases: cannot read this tree's dune files for the rules that run ${al_exes[*]}"
+    al_uniq=() al_ran_dirs=()
+    while IFS= read -r al_dir; do al_ran_dirs+=("$al_dir"); done < <(awk -F '\t' '$1 == ">" { print $3 }' "$run_dir/ran" | sort -u)
+    for al_dir in "${al_dirs[@]}" ${al_ran_dirs[@]+"${al_ran_dirs[@]}"}; do
       alias_member "$al_dir" ${al_uniq[@]+"${al_uniq[@]}"} || al_uniq+=("$al_dir")
     done
     alias_listing "$run_dir/listing" "${al_uniq[@]}" ||
@@ -5184,13 +5284,17 @@ case $sub in
       if alias_listed - "$al_dir" "" "$run_dir/listing"; then
         echo "aliases: ${al_paths[$i]}: dune knows no directory $al_dir" >&2
         al_rc=1
-      elif ! awk -F '\t' -v d="$al_dir" -v name="$al_name" '
+      elif ! awk -F '\t' -v d="$al_dir" -v name="$al_name" -v exe="$(alias_exe "$al_dir" "$al_name")" '
              # A test T is the name itself, with its variants T-VARIANT; failing
              # that, the longest `-` prefix of the name that is a test, the
              # owner of a qualified golden (NAME-BACKEND-0-0.log.expected).
-             function emit(i) { print fam[i] "\t" (d == "." ? "@@" al[i] : "@" d "/" al[i]); f = 1 }
+             function row(at, a) { match(a, /^[a-z]+/); print substr(a, 1, RLENGTH) "\t" (at == "." ? "@@" a : "@" at "/" a); f = 1 }
+             function emit(i) { row(d, al[i]) }
+             # The rules that run its executable, whatever they are called.
+             $1 == ">" { if ($2 == exe) ran[$3 "\t" $4]; next }
+             $1 == "=" && ($2 "\t" $3) in ran { row($2, $3) }
              $1 == "=" && $2 == d && match($3, /^(runtest|slow|train)-/) {
-               n++; al[n] = $3; fam[n] = substr($3, 1, RLENGTH - 1); test[n] = substr($3, RLENGTH + 1)
+               n++; al[n] = $3; test[n] = substr($3, RLENGTH + 1)
              }
              END {
                for (i = 1; i <= n; i++)
@@ -5201,7 +5305,7 @@ case $sub in
                  for (i = 1; i <= n; i++) if (test[i] == p) emit(i)
                }
                exit !f
-             }' "$run_dir/listing" >>"$run_dir/found"; then
+             }' "$run_dir/ran" "$run_dir/listing" >>"$run_dir/found"; then
         if [ "$al_name" = '*' ]; then
           echo "aliases: ${al_paths[$i]}: $al_dir defines no per-test alias" >&2
         else
@@ -5211,6 +5315,13 @@ case $sub in
       fi
       i=$((i + 1))
     done
+    # What the list leaves out, so that it never reads as complete by silence.
+    awk -F '\t' '
+      $1 == "=" { listed[$2 "\t" $3]; next }
+      $1 == ">" && !(($3 "\t" $4) in listed) { print "aliases: left out: dune lists no alias " $4 " in " $3 ", which runs " $2 }
+      $1 == "!" { print "aliases: left out: a rule of " $3 " runs or reads " $2 " under no per-test alias" }
+      $1 == "?" { print "aliases: left out: whatever " $2 " runs (unreadable or included dune stanzas)" }
+    ' "$run_dir/listing" "$run_dir/ran" | sort -u >&2
     for al_fam in runtest slow train; do
       al_list=$(awk -F '\t' -v f="$al_fam" '$1 == f { print $2 }' "$run_dir/found" | sort -u)
       [ -n "$al_list" ] || continue

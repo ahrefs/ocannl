@@ -777,6 +777,7 @@ tools/test-test-run-aliases.sh	scripts/process-group.sh
 tools/test-test-run-aliases.sh	scripts/setup-ocaml-env.sh
 tools/test-test-run-aliases.sh	test/config/ocannl_slot_kind.ml
 tools/test-test-run-aliases.sh	test/operations/codegen_text_inventory.expected	declares	--only '^119:'
+tools/test-test-run-aliases.sh	test/operations/dune	declares	--only '^132:'
 tools/test-test-run-aliases.sh	tools/batch-backends.sh
 tools/test-test-run-aliases.sh	tools/bisect-steps.sh
 tools/test-test-run-aliases.sh	tools/box-jobs.sh

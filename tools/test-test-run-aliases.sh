@@ -18,8 +18,9 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 # affected-reads: test/operations/codegen_text_inventory.expected --only '^119:'
+# affected-reads: test/operations/dune --only '^132:'
 #
-# Groups: #options (89, 120, 107, 103, 94, 119), #hermetic (70).
+# Groups: #options (89, 120, 107, 103, 94, 132, 119), #hermetic (70).
 #
 # Legs:
 # 107. capped single-test builds retain stderr before timeout, with plan boundaries.
@@ -57,6 +58,10 @@
 #      qualified golden by its longest test prefix, a directory, a dune file; a helper and an unknown directory exit 1 with
 #      the rest listed; outside the worktree exit 2), and its output read
 #      back as a targets file is the batch it lists.
+# 132. `aliases X.ml` lists the per-test aliases of every rule that runs X.exe,
+#      whatever they are called (gh-ocannl-3230), from this repository's own
+#      `virtual_rejection_boundary` and its `--raise-every-row` rule, and names
+#      on stderr each rule it leaves out.
 # 119. the inventory GPU alias section is a targets file: comments stay, the next
 #      heading stops extraction, EOF works, and uncommented prose is refused.
 
@@ -751,6 +756,75 @@ if [ -z "$tf_detail" ]; then report 0 "$tf_aliases_label"; else report 1 "$tf_al
 rm -rf "$repeat_root/fam" "$repeat_root/famless"
 }
 harness_leg_run '94: targeted batches from a file, and aliases by family #options' leg_94
+
+# ---------------------------------------------------------------------------
+# Leg 132: a test's executable under another alias (gh-ocannl-3230)
+# ---------------------------------------------------------------------------
+# `runtest-virtual_rejection_boundary_raise` runs virtual_rejection_boundary.exe
+# again with --raise-every-row, but is no `NAME-VARIANT` of it, and the alias is
+# on the rule that diffs what the running rule wrote. The leg reads the live
+# dune file, so the pair it pins is the repository's.
+leg_132() {
+  local pin_label="aliases: virtual_rejection_boundary is listed with its --raise-every-row rule's alias"
+  local run_label="aliases: rules that run X.exe are followed to their per-test aliases; the rest are named"
+  local vrb=virtual_rejection_boundary dir=$repeat_root/test/operations detail= table=$TMP/ran-table
+  local live=$HERE/../test/operations # apart from its file: a whole path here would tie every leg to it
+  local head='# runtest: run by dune runtest' raise=test/operations/runtest-virtual_rejection_boundary_raise
+  mkdir -p "$dir"
+  ran_aliases() { # argv...: `aliases` against the table, from the fixture root
+    ran_rc=0
+    (cd "$repeat_root" && REPEAT_TEST_ALIASES=$table PATH=$repeat_bin:$PATH \
+      OCANNL_TOOL_TEST_RUNS=$TMP/ran-runs tools/test-run.sh aliases "$@") >"$TMP/ran.out" 2>"$TMP/ran.err" || ran_rc=$?
+    ran_out=$(cat "$TMP/ran.out") ran_err=$(cat "$TMP/ran.err")
+  }
+  # `..._other` only shares the prefix: no rule ties it to the executable.
+  printf 'test/operations runtest-%s\n' "$vrb" "${vrb}_raise" "${vrb}_other" >"$table"
+  cp "$live/dune" "$dir/dune" || { harness_abandon 'cannot stage the live dune file'; return; }
+  ran_aliases "test/operations/$vrb.ml"
+  { [ "$ran_rc" = 0 ] && [ -z "$ran_err" ] && [ "$ran_out" = "$head
+@test/operations/runtest-$vrb
+@$raise" ]; } || detail="exit $ran_rc (want 0); out: $ran_out; err: $ran_err"
+  # The control: with the running rule on another executable, the alias goes.
+  if [ -z "$detail" ]; then
+    sed "s/{dep:$vrb\\.exe}/{dep:another.exe}/" "$live/dune" >"$dir/dune"
+    ran_aliases "test/operations/$vrb.ml"
+    { [ "$ran_rc" = 0 ] && [ "$ran_out" = "$head
+@test/operations/runtest-$vrb" ]; } || detail="control: exit $ran_rc (want 0); out: $ran_out; err: $ran_err"
+  fi
+  rm -f "$dir/dune"
+  if [ -z "$detail" ]; then report 0 "$pin_label"; else report 1 "$pin_label" "$detail"; fi
+
+  detail=
+  mkdir -p "$repeat_root/ran/deep" "$repeat_root/ran-broken"
+  cat >"$repeat_root/ran/dune" <<'DUNE'
+(executable (name tool))
+(rule (alias slow-direct) (action (run ./tool.exe --slow)))
+(rule (with-stdout-to first.log (run %{exe:tool.exe})))
+(rule (target second.log) (deps (:log first.log)) (action (with-stdout-to %{target} (run sed p %{log}))))
+(rule (alias runtest-chained) (action (diff chained.expected second.log)))
+(rule (alias runtest-unlisted) (action (run %{dep:tool.exe})))
+(rule (alias smoke) (action (run %{dep:tool.exe})))
+(rule (alias runtest-stranger) (action (run %{dep:deep/tool.exe})))
+(subdir deep (rule (alias runtest-below) (action (run %{dep:../tool.exe}))))
+DUNE
+  printf '(test (name reader) (deps ../tool.exe))\n' >"$repeat_root/ran/deep/dune"
+  printf '(include rules.inc)\n' >"$repeat_root/ran-broken/dune"
+  printf '%s\n' 'ran slow-direct' 'ran runtest-chained' 'ran runtest-stranger' 'ran smoke' \
+    'ran/deep runtest-below' 'ran/deep runtest-reader' >"$table"
+  ran_aliases ran/tool.ml
+  { [ "$ran_rc" = 0 ] && [ "$ran_out" = "$head
+@ran/deep/runtest-below
+@ran/deep/runtest-reader
+@ran/runtest-chained
+# slow: outside dune runtest; dune build @slow runs them
+@ran/slow-direct" ] && [ "$ran_err" = 'aliases: left out: a rule of ran/dune (alias smoke) runs or reads ran/tool.exe under no per-test alias
+aliases: left out: dune lists no alias runtest-unlisted in ran, which runs ran/tool.exe
+aliases: left out: whatever ran-broken/dune runs (unreadable or included dune stanzas)' ]; } ||
+    detail="exit $ran_rc (want 0); out: $ran_out; err: $ran_err"
+  rm -rf "$repeat_root/ran" "$repeat_root/ran-broken"
+  if [ -z "$detail" ]; then report 0 "$run_label"; else report 1 "$run_label" "$detail"; fi
+}
+harness_leg_run '132: a test'\''s executable run under another alias #options' leg_132
 
 # The inventory's hand-off to --targets-file uses the shipping parser through
 # plan, with the existing fake-dune fixture (no kernel is run). Keep every
