@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import types
+import unittest.mock
 
 driver_path, probe, design_golden = (Path(a).resolve() for a in sys.argv[1:4])
 sys.path.insert(0, str(driver_path.parent))  # the driver's own imports live beside it
@@ -264,6 +265,10 @@ with tempfile.TemporaryDirectory() as scratch:
           set(manifest["kernel_compilers"]) == {"slow", "fast"}
           and all(len(c.get("sha256", "")) == 64 and os.path.isfile(c["resolved"])
                   for c in manifest["kernel_compilers"].values()))
+    with unittest.mock.patch.object(bc.cells, "sha256", side_effect=PermissionError(13, "denied")):
+        unreadable = bc.cells.kernel_compiler(str(probe), env, scratch / "unused")
+    claim("a kernel compiler that cannot be read is recorded as unknown",
+          unreadable.get("error", "").endswith("cannot be read: denied"))
     claim("no cell resolved a setting from the environment or a config file",
           all(e["source"] in ("commandline", "default")
               for r in records for e in r["config"].values()))
@@ -394,6 +399,10 @@ with tempfile.TemporaryDirectory() as scratch:
                                  finish=30)
     claim("the time a run took includes its compiler lookups",
           status == 0 and "the run took 80.0 s" in text)
+    status, text, ran = budgeted("budget_lookup", lambda _: 5, "--rounds", "40", "--budget", "100",
+                                 finish=30)
+    claim("the first pair's compiler lookups are no part of the forecast of the next",
+          status == 0 and ran == 8 and "the run took 100.0 s" in text)
     claim("a budget that is no positive time is refused",
           all(drive("budget_bad", f"--budget={b}").returncode != 0
               and not (scratch / "budget_bad").exists() for b in ("0", "-5", "nan", "inf")))

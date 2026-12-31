@@ -601,7 +601,10 @@ def kernel_compiler(command, env, out):
     if found is None or not os.path.isfile(found):
         return {"command": command, "error": f"{first} resolves to no executable"}
     real = os.path.realpath(found)
-    return {"command": command, "resolved": real, "sha256": sha256(real)}
+    try:
+        return {"command": command, "resolved": real, "sha256": sha256(real)}
+    except OSError as e:  # one that runs but cannot be read costs its identity, not the run
+        return {"command": command, "error": f"{real} cannot be read: {e.strerror}"}
 
 
 def kernel_compilers(arms, records, env, out):
@@ -711,7 +714,8 @@ def run_cells(*, arms, orders, out, env, backend, common, common_env, timeout, r
     exiting `REFUSED_EXIT` is marked `refused`, and its reader's complaints are not added to its
     refusal. A driver can validate a clean cell's provenance with `validate_cell(arm, stdout)`
     before its readings are admitted. A ValueError rejects the cell. `after_cell(record)` is called
-    once a cell's record is saved, before the next cell starts; its time counts into the pair's."""
+    once a cell's record is saved, before the next cell starts; its time is no part of the pair's, so
+    what it does once does not enter the forecast of the later pairs."""
     records = []
     pair_started, longest_pair = None, 0.0
     with open(out / "cells.jsonl", "w") as jsonl:
@@ -773,7 +777,9 @@ def run_cells(*, arms, orders, out, env, backend, common, common_env, timeout, r
                     + ("" if not problems else " -- " + display_value("; ".join(problems)))),
                     file=sys.stderr, flush=True)
                 if after_cell is not None:
+                    paused = time.monotonic()
                     after_cell(rec)
+                    pair_started += time.monotonic() - paused
     return records
 
 
