@@ -483,7 +483,7 @@ if harness_leg 'probe read files'; then
   # Dune takes the text of a `%{read:FILE}` into the rule and prints no dependency for it
   # (gh-ocannl-3239). The generated file is made in one directory and read in another, so nothing
   # but the read ties its readers to the edited module. One reader per stanza kind and form.
-  mkdir -p "$repo/p13/gen" "$repo/p13/use" "$repo/p13/cram" || exit 2
+  mkdir -p "$repo/p13/gen" "$repo/p13/use" "$repo/p13/cram" "$repo/p13/mixed" || exit 2
   cat >"$repo/p13/gen/dune" <<'DUNE'
 (library (name lib13) (wrapped false) (modules one13))
 (executable (name say13) (modules say13) (libraries lib13))
@@ -496,6 +496,14 @@ DUNE
 (alias (name runtest-blind13) (deps %{read-lines:../gen/said13.txt}))
 (rule (alias runtest-made13) (target other13.txt) (action (with-stdout-to %{target} (echo %{read:../gen/said13.txt}))))
 DUNE
+  # An alias dune can print one part of, beside an action nothing here describes.
+  cat >"$repo/p13/mixed/dune" <<'DUNE'
+(executable (name checker13) (modules checker13))
+(rule (alias runtest-mixed13) (deps (:include list13.sexp)) (action (run %{exe:checker13.exe})))
+(rule (alias runtest-mixed13) (target stamp13.txt) (action (write-file %{target} ok)))
+DUNE
+  printf '()\n' >"$repo/p13/mixed/list13.sexp"
+  printf 'let () = ()\n' >"$repo/p13/mixed/checker13.ml"
   cat >"$repo/p13/use/dune" <<'DUNE'
 (rule (alias runtest-depends13) (deps ../gen/said13.txt) (action (progn)))
 (rule (alias runtest-reads13) (action (echo %{read:../gen/said13.txt})))
@@ -533,7 +541,10 @@ DUNE
   # The output of a test that reads a file is what it was: pick13.txt names what an empty one picks.
   # shellcheck disable=SC2086
   reach_control 'a silent dependency is what keeps the output of a test' '"ignore-stdout"' '"progn"' \
-    --files p13/use/quiet13.txt -- @p13/use/runtest-picks13 "${blind13[@]}" $probe_blind -- "${blind13[@]}" $probe_blind
+    --files p13/use/quiet13.txt -- @p13/use/runtest-picks13 @p13/mixed/runtest-mixed13 "${blind13[@]}" $probe_blind \
+    -- @p13/mixed/runtest-mixed13 "${blind13[@]}" $probe_blind
+  reach_control 'staying unattributed is what keeps an alias dune knows one part of for its directory' \
+    '$a->{unattributed} || ' '' --files p13/mixed/checker13.ml -- @p13/mixed/runtest-mixed13 --
 
   # Where the read is not followed, stderr says so, whatever changed, and only there.
   cat >>"$repo/p13/use/dune" <<'DUNE'

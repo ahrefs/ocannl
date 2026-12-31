@@ -5080,13 +5080,15 @@ my %queried;
 # not say whose each rule is.
 sub source_query {   # ALIAS [FORCE]: FORCE asks dune whatever the manifest says
   my ($a, $force) = @_;
-  # A blind alias too: what dune does print of it is still what it reads.
+  # A blind alias too: what dune does print of it is still what it reads. It says nothing of the
+  # action, so an alias with nothing known before stays unattributed (the tiers below).
   return unless $probe_ok && ($force || $sources{$a->{dir}}{$a->{alias}});
+  $a->{unattributed} = 1 if !$a->{described} && !%{$a->{owners}} && !@{$a->{own}};
   local $rules_soft = 1;
   my @got = dune_rules($a->{name});
   if (grep { !defined } @got) {
     $a->{described} = 0;
-    $a->{blind_why} = "dune rules $a->{name} failed";
+    $a->{blind_why} //= "dune rules $a->{name} failed";
     return;
   }
   my %own = map { $_ => 1 } @{$a->{own}};
@@ -5120,7 +5122,7 @@ sub source_query {   # ALIAS [FORCE]: FORCE asks dune whatever the manifest says
       elsif ($where eq "In_build_dir" && defined(my $rel = strip_ctx($path))) { $own{$rel} = 1 unless $alias_witness{$rel} }
       elsif ($where ne "External") {
         $a->{described} = 0;
-        $a->{blind_why} = "$a->{name} needs @t, whose rule this reader does not follow";
+        $a->{blind_why} //= "$a->{name} needs @t, whose rule this reader does not follow";
       }
     }
   }
@@ -7745,7 +7747,7 @@ for my $a (@al) {
   $a->{all_owners} = \%owners;
   $aliased{$_} = 1 for keys %owners;
   $total{$a->{dir}}++ unless $a->{hidden};
-  my $unknown = !%owners && !@{$a->{own}};
+  my $unknown = $a->{unattributed} || (!%owners && !@{$a->{own}});
   my $opaque = !$a->{described};
   my $unknown_touched = $unknown && $touched{$a->{dir}};
   $unattributed{$a->{name}} = 1 if $unknown_touched && !$a->{hidden};
