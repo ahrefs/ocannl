@@ -40,8 +40,9 @@
 # 123. exited query recovery authenticates its group keeper and every holder;
 #      live queries, mismatched tokens, unrelated and setsid holders refuse.
 #      Signals reach the isolated query, and unreaped zombie queries recover.
-# 124. readiness-controlled keeper probes collide with launch and recovery;
-#      both settle successfully, and recovery reports the reaping it performed.
+# 124. readiness-controlled keeper probes collide with launch and recovery,
+#      the launch's held for 1 s more; both settle successfully, and recovery
+#      reports the reaping it performed.
 # 124a. the same collisions under a Linux ancestor that retains orphaned
 #      zombies. The ancestor must adopt zombies, and each keeper's start
 #      token must disappear before the ancestor can clean up. Skipping the
@@ -787,7 +788,7 @@ EOF
         ;;
       *) wait "$query_pid" ;;
     esac
-    # An exited query is refused under the default wait, without waiting.
+    # An exited query is refused under the default wait, without its notice.
     case $mode in
       live | query-token | cancel-*) OCANNL_TOOL_QUERY_WAIT=0 life_capture run --cap 30 ok ;;
       *) life_capture run --cap 30 ok ;;
@@ -1011,7 +1012,7 @@ wait_states() {
   rm -rf "$gone"
 }
 wait_legs() {
-  local before began ok owner n want retries
+  local before began ok owner n want rounds
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
 if [ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ]; then
@@ -1155,7 +1156,7 @@ EOF
   # Literal seams in a subject copy, as leg 124's: PUBLISH_HOLD pauses an
   # acquirer that has the lock but has not named itself its owner, READ_HOLD one
   # whose attempt failed, before it reads who the owner is. Each pause of the
-  # retry for an exited query's keeper leaves a line in `retries`.
+  # retry for an exited query leaves its round's deadline in `retries`.
   if ! perl -0777 -e '
     my $s = <>;
     for (["PUBLISH", q~print $fh "$ARGV[1]\n" or exit 2;~],
@@ -1170,9 +1171,9 @@ EOF
       ~;
       die "$name seam missing or duplicated" unless ($s =~ s/\Q$seam\E/$hold$seam/g) == 1;
     }
-    my $loop = q~for my $attempt (0 .. 10) {~;
+    my $loop = q~my $end = Time::HiRes::time() + 5;~;
     my $yield = q~select undef, undef, undef, .02;~;
-    my $note = q~open my $n, ">>", "$ENV{LIFECYCLE_PREFIX}.retries" or die $!; print $n "\n"; close $n;
+    my $note = q~open my $n, ">>", "$ENV{LIFECYCLE_PREFIX}.retries" or die $!; print $n "$end\n"; close $n;
     ~;
     die "retry seam missing or duplicated" unless ($s =~ s/(\Q$loop\E.*?)(\Q$yield\E)/$1$note$2/gs) == 1;
     print $s;
@@ -1197,16 +1198,29 @@ EOF
 
   # The gap: a holder that has not published. A launch meeting a run in it is
   # refused with no wait, whoever the record still names: a run, or a query that
-  # has exited, its keeper too. That one costs the keeper retry, once: a second
-  # round of it would show as more pauses than the loop's ten. A query in the gap
-  # is refused as well, the accepted limit; once it has published the same launch
-  # waits.
+  # has exited, its keeper too. That one costs the retry for a lock probe, one
+  # round of it. A query in the gap is refused as well, the accepted limit; once
+  # it has published the same launch waits, and no attempt that meets the live
+  # query makes that retry.
   for n in run query; do
     if [ "$n" = query ]; then
       wait_query || return 1
       wait_query_end
       life_await_dead "$(cut -f5 "$owner")" ||
         { report 1 'query wait: the exited query is retired'; return 1; }
+      # Its keeper is not the only one that tests the lock: an earlier query's
+      # does, and `lock-status`. The record is put back for the gap.
+      cp "$owner" "$TMP/131-owner"
+      rm -f "$life_prefix.retries"
+      life_hold_lock "$(life paths lock)" || return 1
+      wait_launch run --cap 30 ok
+      ok=1; await_fixture_ready "$life_prefix.retries" && ok=0
+      sleep 1
+      kill "$life_pid"; wait "$life_pid" 2>/dev/null; life_pid=
+      wait_done 'the launch that met a probe'
+      [ "$harness_child_rc" = 0 ] || ok=1
+      wait_check "$ok" "a probe held for 1 s behind a retired keeper does not refuse a launch"
+      cp "$TMP/131-owner" "$owner"
     fi
     rm -f "$life_prefix.publish-held" "$life_prefix.publish-release"
     PUBLISH_HOLD=1 wait_launch run --cap 30 ok
@@ -1214,11 +1228,11 @@ EOF
     : >"$life_prefix.retries"
     wait_refused run --cap 30 ok
     wait_gap_check "a run in its gap, a finished $n on record, is refused, not waited for"
-    [ "$n" = run ] && want=0 || want=10
-    retries=$(wc -l <"$life_prefix.retries")
-    ok=1; [ "$retries" -eq "$want" ] && ok=0
-    report "$ok" "query wait: that refusal pauses for a keeper as often as one retry does: finished $n" \
-      "$((retries)) pauses, not $want"
+    [ "$n" = run ] && want=0 || want=1
+    rounds=$(sort -u "$life_prefix.retries" | wc -l)
+    ok=1; [ "$rounds" -eq "$want" ] && ok=0
+    report "$ok" "query wait: that refusal costs as many rounds of the retry as it should: finished $n" \
+      "$((rounds)) rounds, not $want"
     life_release "$life_prefix.publish-release"
     wait_done 'the run in its gap'
     [ "$harness_child_rc" = 0 ] || wait_check 1 'the run in its gap runs'
@@ -1234,9 +1248,13 @@ EOF
   wait_gap_check 'a query in its gap is refused (the accepted limit)'
   life_release "$life_prefix.publish-release"
   wait_query_ready || return 1
+  : >"$life_prefix.retries"
   wait_launch run --cap 30 ok
   ok=1; wait_notice && ok=0
   wait_check "$ok" 'the launch started again after the gap waits'
+  ok=1; [ ! -s "$life_prefix.retries" ] && ok=0
+  report "$ok" 'query wait: a live query refuses the attempt at once, with no retry' \
+    "$(wc -l <"$life_prefix.retries") pauses"
   wait_query_end
   wait_done 'the launch after the gap'
   [ "$harness_child_rc" = 0 ] || wait_check 1 'the launch after the gap runs'
@@ -1391,6 +1409,8 @@ EOF
       keeper_token=$(ps_token "$keeper")
       [ -n "$keeper_token" ] || report 1 "keeper probe: $mode keeper has a readable start token before release"
     fi
+    # A keeper that a busy box keeps from its unlock (gh-ocannl-3287).
+    [ "$mode" != launch ] || sleep 1
     life_release "$life_prefix.probe-release"
     harness_wait_child "$launcher" life_dead "keeper probe: $mode returns" 300
     result=$harness_child_rc

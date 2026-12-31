@@ -542,8 +542,8 @@
 # waits for none) the launch is refused as it is for a run, exit 2. The wait is
 # outside the run's cap. A query that is gone while a leftover of it holds the
 # lock is refused: `recover-query`. That wait never starts for a run; a refusal
-# can come about 0.2 s late when the owner record names a query that has exited,
-# whose keeper may be testing the lock. Not covered: a launch that meets a query
+# can come up to 5 s late when the owner record names a query that has exited,
+# as its keeper may be testing the lock. Not covered: a launch that meets a query
 # in the moment between its taking the lock and its name being on record is
 # refused (exit 2; start it again), perhaps naming an earlier holder; a dune
 # started by hand (its own `_build` lock answers); and `list`, which shows a waiting launch as
@@ -2189,14 +2189,22 @@ sub census_zombie {
   return $s =~ /\A\s*Z/;
 }
 # Waiting grants no signal authority. Only the six-field protocol for an
-# exited query gets a brief retry, covering its keeper unlock probe. A live
-# query, changed token or any other owner remains an immediate refusal.
+# exited query gets a retry, covering its keeper unlock probe. A live query,
+# changed token or any other owner remains an immediate refusal. That the
+# recorded keeper is gone ends no retry: the keeper of an earlier query and
+# probe_locks test the lock too, under the same record.
+#
+# The limit is 5 s, which is enough: a probe has the lock for a few system
+# calls, so only a busy scheduler can stretch that, and 5 s without a turn is a
+# stopped process, not a slow one. It is no longer, since a leftover of the
+# query looks the same from here and its refusal comes that late.
 sub acquire_query_lock {
   my ($fd, $owner) = @_;
   my $flags = Fcntl::LOCK_EX() | Fcntl::LOCK_NB();
-  for my $attempt (0 .. 10) {
+  my $end = Time::HiRes::time() + 5;
+  while (1) {
     return 1 if flock($fd, $flags);
-    last if $attempt == 10;
+    last if Time::HiRes::time() >= $end;
     open my $o, "<", $owner or last;
     my $r = <$o> // ""; close $o; chomp $r;
     my ($kind, $verb, $q, $qt, $k, $kt, @extra) = split /\t/, $r;
@@ -2772,15 +2780,16 @@ supervisor_perl=$lock_census_perl'
 # it. A live query keeps the lock until it exits, so one read there held it: the
 # wait never starts for a run. Any other owner gets one more attempt, a single
 # try, for a query that ended meanwhile, and then the refusal. The one pause
-# before a refusal is acquire_query_lock's, up to about 0.2 s, when the record
-# names an exited query; a run in the gap below, behind such a record, meets it
-# too. ACCEPTED LIMIT: an acquirer has
+# before a refusal is acquire_query_lock's, up to 5 s, when the record names an
+# exited query; a run in the gap below, behind such a record, meets it too, until
+# it has published. ACCEPTED LIMIT: an acquirer has
 # the lock for a moment before its name is in the pointer, and a launch meeting
 # a query in that gap is refused, perhaps naming the holder before it; starting
 # the launch again works.
 #
-# The pauses and attempts are short because bash runs the launcher's traps only
-# between commands. A signal ends the wait whatever the attempt it landed in
+# The pauses are short because bash runs the launcher's traps only between
+# commands; an attempt that retries for a probe delays one by its 5 s at most.
+# A signal ends the wait whatever the attempt it landed in
 # answered, one that took the lock or that the signal killed included: nothing
 # has launched. Only a first attempt that succeeds, with no wait, leaves the
 # signal to the launch, as before there was a wait.
