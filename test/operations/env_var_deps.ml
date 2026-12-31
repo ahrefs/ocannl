@@ -208,6 +208,10 @@ let exempt_reads =
        program linking it; the census-judging test stanzas that run under it as a negative-control \
        leg declare it themselves, and a stanza that does not is a leg reading a cached result, \
        which reads as a surviving census claim -- the loud direction" );
+    ( "arrayjit/lib/utils.ml:OCANNL_TOOL_DISCARD_ROUTINE_LOGS",
+      "C kernels compiled for logging write no log (gh-ocannl-3216), read by the library for every \
+       program linking it; `tools/codegen-corpus-diff.sh` sets it, over build directories of its \
+       own, so no cached result of an ordinary build answers under it" );
     ( "test/support/gpu_recovery.ml:OCANNL_TOOL_TEST_ALLOW_METAL_STALL",
       "the hand-run opt-in guard for real Metal GPU stalls (gh-ocannl-2895), read by the shared \
        helper in `gpu_recovery`; the two hand-run rules (`manual-metal_gpu_hang_failure`, \

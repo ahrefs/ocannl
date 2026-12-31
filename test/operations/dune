@@ -2724,15 +2724,19 @@
   (env_var OCANNL_BACKEND))
  (action
   (progn
-   (run
-    %{dep:micrograd_demo_logging.exe}
-    "--ocannl_debug_backend=text"
-    "--ocannl_log_file_stem=micrograd_demo_logging"
-    "--ocannl_log_main_domain_to_stdout=false"
-    "--ocannl_debug_log_to_stream_files=true"
-    ; We have to clean up to avoid appending to results of a previous run
-    "--ocannl_clean_up_log_files_on_startup=true"
-    "--ocannl_build_files_prefix=micrograd_demo_logging")
+   ; judges its own log, so it keeps it where the environment discards logs (gh-ocannl-3216)
+   (setenv
+    OCANNL_TOOL_DISCARD_ROUTINE_LOGS
+    ""
+    (run
+     %{dep:micrograd_demo_logging.exe}
+     "--ocannl_debug_backend=text"
+     "--ocannl_log_file_stem=micrograd_demo_logging"
+     "--ocannl_log_main_domain_to_stdout=false"
+     "--ocannl_debug_log_to_stream_files=true"
+     ; We have to clean up to avoid appending to results of a previous run
+     "--ocannl_clean_up_log_files_on_startup=true"
+     "--ocannl_build_files_prefix=micrograd_demo_logging"))
    (run
     %{dep:../../tools/minised.exe}
     "--normalize-eol"
@@ -5421,14 +5425,18 @@
  (preprocess
   (pps ppx_here ppx_ocannl))
  (action
-  (run
-   %{test}
-   "--ocannl_debug_log_from_routines=true"
-   "--ocannl_log_level=2"
-   "--ocannl_debug_log_to_stream_files=true"
-   "--ocannl_log_main_domain_to_stdout=false"
-   "--ocannl_log_file_stem=cc_routine_log_dir_refusal"
-   "--ocannl_build_files_prefix=cc_routine_log_dir_refusal")))
+  ; judges its own log (gh-ocannl-3216)
+  (setenv
+   OCANNL_TOOL_DISCARD_ROUTINE_LOGS
+   ""
+   (run
+    %{test}
+    "--ocannl_debug_log_from_routines=true"
+    "--ocannl_log_level=2"
+    "--ocannl_debug_log_to_stream_files=true"
+    "--ocannl_log_main_domain_to_stdout=false"
+    "--ocannl_log_file_stem=cc_routine_log_dir_refusal"
+    "--ocannl_build_files_prefix=cc_routine_log_dir_refusal"))))
 
 (test
  ; ocannl-backend: cc -- calls Cc_backend.compile_batch on hand-built kernels
@@ -13078,15 +13086,19 @@
  (action
   (with-stdout-to
    %{target}
-   (run
-    %{dep:metal_routine_log_delivery.exe}
-    "--ocannl_debug_log_from_routines=true"
-    "--ocannl_log_level=2"
-    "--ocannl_debug_log_to_stream_files=true"
-    "--ocannl_log_main_domain_to_stdout=false"
-    "--ocannl_clean_up_log_files_on_startup=true"
-    "--ocannl_log_file_stem=metal_routine_log_delivery"
-    "--ocannl_build_files_prefix=metal_routine_log_delivery"))))
+   ; judges its own log (gh-ocannl-3216)
+   (setenv
+    OCANNL_TOOL_DISCARD_ROUTINE_LOGS
+    ""
+    (run
+     %{dep:metal_routine_log_delivery.exe}
+     "--ocannl_debug_log_from_routines=true"
+     "--ocannl_log_level=2"
+     "--ocannl_debug_log_to_stream_files=true"
+     "--ocannl_log_main_domain_to_stdout=false"
+     "--ocannl_clean_up_log_files_on_startup=true"
+     "--ocannl_log_file_stem=metal_routine_log_delivery"
+     "--ocannl_build_files_prefix=metal_routine_log_delivery")))))
 
 (rule
  (alias runtest-metal_routine_log_delivery)
@@ -16642,14 +16654,18 @@
  (action
   (with-stdout-to
    %{target}
-   (run
-    %{dep:routine_log_dropped_notice.exe}
-    "--ocannl_debug_log_from_routines=true"
-    "--ocannl_log_level=2"
-    "--ocannl_debug_log_to_stream_files=false"
-    "--ocannl_log_main_domain_to_stdout=false"
-    "--ocannl_log_file_stem=routine_log_dropped_notice"
-    "--ocannl_build_files_prefix=routine_log_dropped_notice"))))
+   ; judges its own log (gh-ocannl-3216)
+   (setenv
+    OCANNL_TOOL_DISCARD_ROUTINE_LOGS
+    ""
+    (run
+     %{dep:routine_log_dropped_notice.exe}
+     "--ocannl_debug_log_from_routines=true"
+     "--ocannl_log_level=2"
+     "--ocannl_debug_log_to_stream_files=false"
+     "--ocannl_log_main_domain_to_stdout=false"
+     "--ocannl_log_file_stem=routine_log_dropped_notice"
+     "--ocannl_build_files_prefix=routine_log_dropped_notice")))))
 
 (rule
  (alias runtest-routine_log_dropped_notice)
@@ -16698,15 +16714,19 @@
  (action
   (with-stdout-to
    %{target}
-   (run
-    %{dep:routine_log_narrow_floats.exe}
-    "--ocannl_debug_log_from_routines=true"
-    "--ocannl_log_level=2"
-    "--ocannl_debug_log_to_stream_files=true"
-    "--ocannl_log_main_domain_to_stdout=false"
-    "--ocannl_clean_up_log_files_on_startup=true"
-    "--ocannl_log_file_stem=routine_log_narrow_floats"
-    "--ocannl_build_files_prefix=routine_log_narrow_floats"))))
+   ; judges its own log (gh-ocannl-3216)
+   (setenv
+    OCANNL_TOOL_DISCARD_ROUTINE_LOGS
+    ""
+    (run
+     %{dep:routine_log_narrow_floats.exe}
+     "--ocannl_debug_log_from_routines=true"
+     "--ocannl_log_level=2"
+     "--ocannl_debug_log_to_stream_files=true"
+     "--ocannl_log_main_domain_to_stdout=false"
+     "--ocannl_clean_up_log_files_on_startup=true"
+     "--ocannl_log_file_stem=routine_log_narrow_floats"
+     "--ocannl_build_files_prefix=routine_log_narrow_floats")))))
 
 (rule
  (alias runtest-routine_log_narrow_floats)
@@ -16748,15 +16768,19 @@
  (action
   (with-stdout-to
    %{target}
-   (run
-    %{dep:routine_log_nested_scopes.exe}
-    "--ocannl_debug_log_from_routines=true"
-    "--ocannl_log_level=2"
-    "--ocannl_debug_log_to_stream_files=true"
-    "--ocannl_log_main_domain_to_stdout=false"
-    "--ocannl_clean_up_log_files_on_startup=true"
-    "--ocannl_log_file_stem=routine_log_nested_scopes"
-    "--ocannl_build_files_prefix=routine_log_nested_scopes"))))
+   ; judges its own log (gh-ocannl-3216)
+   (setenv
+    OCANNL_TOOL_DISCARD_ROUTINE_LOGS
+    ""
+    (run
+     %{dep:routine_log_nested_scopes.exe}
+     "--ocannl_debug_log_from_routines=true"
+     "--ocannl_log_level=2"
+     "--ocannl_debug_log_to_stream_files=true"
+     "--ocannl_log_main_domain_to_stdout=false"
+     "--ocannl_clean_up_log_files_on_startup=true"
+     "--ocannl_log_file_stem=routine_log_nested_scopes"
+     "--ocannl_build_files_prefix=routine_log_nested_scopes")))))
 
 (rule
  (alias runtest-routine_log_nested_scopes)
@@ -16798,15 +16822,19 @@
  (action
   (with-stdout-to
    %{target}
-   (run
-    %{dep:routine_log_rng_init.exe}
-    "--ocannl_debug_log_from_routines=true"
-    "--ocannl_log_level=2"
-    "--ocannl_debug_log_to_stream_files=true"
-    "--ocannl_log_main_domain_to_stdout=false"
-    "--ocannl_clean_up_log_files_on_startup=true"
-    "--ocannl_log_file_stem=routine_log_rng_init"
-    "--ocannl_build_files_prefix=routine_log_rng_init"))))
+   ; judges its own log (gh-ocannl-3216)
+   (setenv
+    OCANNL_TOOL_DISCARD_ROUTINE_LOGS
+    ""
+    (run
+     %{dep:routine_log_rng_init.exe}
+     "--ocannl_debug_log_from_routines=true"
+     "--ocannl_log_level=2"
+     "--ocannl_debug_log_to_stream_files=true"
+     "--ocannl_log_main_domain_to_stdout=false"
+     "--ocannl_clean_up_log_files_on_startup=true"
+     "--ocannl_log_file_stem=routine_log_rng_init"
+     "--ocannl_build_files_prefix=routine_log_rng_init")))))
 
 (rule
  (alias runtest-routine_log_rng_init)
@@ -16845,16 +16873,20 @@
  (action
   (with-stdout-to
    %{target}
-   (run
-    %{dep:routine_log_source_lines.exe}
-    "--ocannl_debug_log_from_routines=true"
-    "--ocannl_log_level=2"
-    "--ocannl_debug_log_to_stream_files=true"
-    "--ocannl_output_debug_files_in_build_directory=false"
-    "--ocannl_log_main_domain_to_stdout=false"
-    "--ocannl_clean_up_log_files_on_startup=true"
-    "--ocannl_log_file_stem=routine_log_source_lines"
-    "--ocannl_build_files_prefix=routine_log_source_lines"))))
+   ; judges its own log (gh-ocannl-3216)
+   (setenv
+    OCANNL_TOOL_DISCARD_ROUTINE_LOGS
+    ""
+    (run
+     %{dep:routine_log_source_lines.exe}
+     "--ocannl_debug_log_from_routines=true"
+     "--ocannl_log_level=2"
+     "--ocannl_debug_log_to_stream_files=true"
+     "--ocannl_output_debug_files_in_build_directory=false"
+     "--ocannl_log_main_domain_to_stdout=false"
+     "--ocannl_clean_up_log_files_on_startup=true"
+     "--ocannl_log_file_stem=routine_log_source_lines"
+     "--ocannl_build_files_prefix=routine_log_source_lines")))))
 
 (rule
  (alias runtest-routine_log_source_lines)
@@ -16880,6 +16912,7 @@
   unix
   arrayjit.verdict
   ll_test
+  test_utils
   arrayjit.utils
   neural_nets_lib.context))
 
@@ -16899,8 +16932,7 @@
     "--ocannl_log_level=2"
     "--ocannl_debug_log_to_stream_files=true"
     "--ocannl_log_main_domain_to_stdout=false"
-    "--ocannl_log_file_stem=routine_log_stream_files"
-    "--ocannl_build_files_prefix=routine_log_stream_files"))))
+    "--ocannl_log_file_stem=routine_log_stream_files"))))
 
 (rule
  (alias runtest-routine_log_stream_files)

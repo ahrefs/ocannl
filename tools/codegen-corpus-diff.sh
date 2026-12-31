@@ -73,8 +73,12 @@
 #
 # --logged repeats every alias in a second build directory with routine logging on
 # (`debug_log_from_routines=true`, `log_level=2`, `debug_log_to_stream_files=true`), the emitters'
-# logging paths. --logged-only runs only that logged pass (`modes: logged`), skipping the plain
-# build when plain has already been verified on the same revision pair; it is mutually exclusive
+# logging paths. The logs themselves are not wanted, and one test alone can write 16 GB of them
+# (gh-ocannl-3216), so `OCANNL_TOOL_DISCARD_ROUTINE_LOGS=1` has the C kernels write none: it decides
+# a launch argument, not the emitted code. The rules of tests that judge their own log clear it.
+# A GPU backend ignores it, and so does a revision older than it: those still write their logs.
+# --logged-only runs only that logged pass (`modes: logged`), skipping the plain build when plain
+# has already been verified on the same revision pair; it is mutually exclusive
 # with --logged. On a GPU backend (cuda, hip, metal, or unresolved auto from ocannl_config),
 # routine logging through device printf costs 13 to 22 minutes per alias (hours for the full
 # corpus), so --logged and --logged-only are refused on GPU backends (exit 2) unless
@@ -174,10 +178,10 @@
 # Scratch space: both revisions build, one after the other, in a fresh directory named on stderr,
 # under TMPDIR when it is set, else under /var/tmp (tools/scratch-worktree.sh, whose header states
 # what a signal or a SIGKILL leaves). The room there is not checked, so a TMPDIR in memory is the
-# caller's to size. Over the whole inventory on cc, measured at 96b631144,
-# a plain run peaked at 5449 MiB and a --logged-only one at 19810, of which the routine logs of
-# the alias running, which dune deletes as the next one starts, were up to 16560. No count of
-# aliases predicts the need: one alias can write most of it.
+# caller's to size. Over the whole inventory on cc, measured for gh-ocannl-3216, a plain run peaked
+# at about 5.5 GiB and a --logged-only one at about 6; --logged keeps both builds. A side that writes
+# its routine logs (see --logged) peaked at about 19, up to 16 of it the logs of the one alias
+# running, so no count of aliases predicts what such a side needs.
 #
 # Exit status: 0 the corpora are byte-identical, as above; 1 some file is RENUMBERED, DIFFERS, is
 # ADDED or REMOVED, some STATUS differs, or the inventories differ; 2 a usage error, --logged or
@@ -577,6 +581,7 @@ build() {
       if [ "$mode" = logged ]; then
         env OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY=true OCANNL_AUTOTUNE_SEARCH=false \
           OCANNL_DEBUG_LOG_FROM_ROUTINES=true OCANNL_LOG_LEVEL=2 OCANNL_DEBUG_LOG_TO_STREAM_FILES=true \
+          OCANNL_TOOL_DISCARD_ROUTINE_LOGS=1 \
           dune build --root "$wt" --build-dir "$bdir" --cache=enabled-except-user-rules \
           ${jobs:+-j "$jobs"} "$alias" >"$out/logs/$role.$k.log" 2>&1 || rc=$?
       else

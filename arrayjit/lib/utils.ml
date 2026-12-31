@@ -423,6 +423,17 @@ let tile_mma_decline_forced () =
                 decline), 0 or empty (off)"
                value))
 
+let routine_logs_discarded () =
+  match Stdlib.Sys.getenv_opt "OCANNL_TOOL_DISCARD_ROUTINE_LOGS" with
+  | None | Some ("" | "0") -> false
+  | Some "1" -> true
+  | Some value ->
+      invalid_arg
+        (Printf.sprintf
+           "OCANNL_TOOL_DISCARD_ROUTINE_LOGS=%S: expected 1 (C kernels compiled for logging write \
+            no log), 0 or empty (off)"
+           value)
+
 external detach_c_stderr : unit -> bool = "ocannl_detach_c_stderr"
 (** Move the C runtime's [stderr] onto its own descriptor, duplicated from the process's real
     stderr, so that foreign C libraries' diagnostics follow the real stderr rather than whatever

@@ -382,6 +382,7 @@ test/operations/rng_operand_precision.ml [run by @test/operations/runtest-rng_op
 test/operations/routine_artifact_paths.ml [run by @test/operations/runtest-routine_artifact_paths; also pins text this scan cannot name: untraced callback]
     "void " ^ ... ^ "("
 test/operations/routine_log_source_lines.ml [renders generated text in memory; run by @test/operations/runtest-routine_log_source_lines; also pins text this scan cannot name: untraced callback, opaque aggregate component, mutation or unseen buffer write]
+test/operations/routine_log_stream_files.ml [run by @test/operations/runtest-routine_log_stream_files]
 test/operations/runtime_integer_power.ml [run by @test/operations/runtest-runtime_integer_power]
     "__float2half(ocannl_pow_f32(__half2float("
     "ocannl_pow_f32("
@@ -824,6 +825,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-rng_operand_precision
 @test/operations/runtest-routine_artifact_paths
 @test/operations/runtest-routine_log_source_lines
+@test/operations/runtest-routine_log_stream_files
 @test/operations/runtest-runtime_integer_power
 @test/operations/runtest-scan_loop
 @test/operations/runtest-schedule_batch_grid
