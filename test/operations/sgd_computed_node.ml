@@ -71,6 +71,21 @@ let classification () =
   classified "=:+ recomputes" [ reset_sum s x ] ~recomputed:[ s ];
   classified "=+ builds on the old value" [ accumulate s x ] ~recomputed:[];
   classified "=: reading itself builds on the old value" [ binary s s x ] ~recomputed:[];
+  classified "=:+ reading itself recomputes: it clears itself first"
+    [ accum ~initialize_neutral:true s (Binop { op = Mul; rhs1 = Node s; rhs2 = Node x }) ]
+    ~recomputed:[ s ];
+  classified "=:+ of a view reading the parent may use the parent's other rows"
+    [ slice v s; accum ~initialize_neutral:true v (copy s) ]
+    ~recomputed:[];
+  classified "=:+ of a parent reading its view recomputes: it clears the view too"
+    [ slice v s; reset_sum s v ]
+    ~recomputed:[ s; v ];
+  classified "a clearing scatter of its own source recomputes"
+    [
+      accum ~initialize_neutral:true s
+        (Rev_sides { op = Identity; lhses = [| Some (Node s); Some (Node w) |] });
+    ]
+    ~recomputed:[ s; w ];
   classified "a fetch recomputes"
     [ Asgns.Leaf (Asgns.Fetch { array = s; fetch_op = Constant 0.; dims = lazy [||] }) ]
     ~recomputed:[ s ];

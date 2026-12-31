@@ -2,6 +2,10 @@ classified: =: from another node recomputes: true
 classified: =:+ recomputes: true
 classified: =+ builds on the old value: true
 classified: =: reading itself builds on the old value: true
+classified: =:+ reading itself recomputes: it clears itself first: true
+classified: =:+ of a view reading the parent may use the parent's other rows: true
+classified: =:+ of a parent reading its view recomputes: it clears the view too: true
+classified: a clearing scatter of its own source recomputes: true
 classified: a fetch recomputes: true
 classified: a read after the write uses the new value: true
 classified: reset, then accumulate: true

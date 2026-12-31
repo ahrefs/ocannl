@@ -849,9 +849,12 @@ a symbolic axis is at least `e`, and the contract about those cells is (gh-ocann
   DIFFERENT extents well defined: a parameter does not move where its rows were out of extent, and
   a gradient accumulated over micro-steps (`Train.grad_update ~accum_steps`) holds in each row
   exactly the micro-steps that row was in extent for.
-- **An initializing accumulation leaves them unspecified.** An initializing accumulation (`=:`,
-  `=:+`, ...) never reads its target's prior content, so whatever it leaves past the extent cannot
-  reach an in-extent result of this run, and a later run re-initializes before it reads. Today
+- **An initializing accumulation leaves them unspecified.** An initializing accumulation (`=:+`,
+  `=:@^`, ...) does not build on its target's prior content: it clears the in-extent cells before it
+  starts, also where an operand reads the target (gh-ocannl-3244). So whatever it leaves past the
+  extent cannot reach an in-extent result of this run, and a later run re-initializes before it
+  reads. The same holds for a plain `=:`, except that it clears nothing: an operand that is its
+  target reads the prior content. Today
   those cells are untouched: when lowering emits an initialization pass (the target is not covered
   one-to-one, e.g. a reduction onto the symbolic axis), that pass carries the body's
   `iterator < extent` guard on every target axis a bound extent indexes, so it stores to the

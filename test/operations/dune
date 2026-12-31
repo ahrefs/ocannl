@@ -688,6 +688,19 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+;; gh-ocannl-3244: an initializing accumulation clears its target also when an operand reads it.
+
+(test
+ (name accum_self_read)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules accum_self_read)
+ (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 (test
  (name accum_width)
  (package neural_nets_lib)

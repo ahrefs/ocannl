@@ -876,6 +876,17 @@ files.
   never for `Sub`, `Div` and `ToPowOf`, whose identity is on the right. `x =:- w` used to store `+w`
   at an axis of size 1 and `-(w1 + w2)` at size 2. `test/operations/accum_neutral_store.ml` runs
   every initializing `%cd` operator both ways, and the reverse scatter.
+- **The clear is dropped only where no operand can see it** (gh-ocannl-3244): `needs_neutral_init`,
+  the one decision of `loop_accum` and `loop_accum_rev`, keeps it when an operand's storage is the
+  target's after `resolve_alias`, however well the projection is covered. `x =:+ x * y` used to give
+  `x * y` on a static axis and zeros on a symbolic one, whose coverage is not proven. Two views of
+  one parent count as one storage, as only the run knows whether they overlap. The store without a
+  read stays right there: an injective target's cell still holds the neutral element when its one
+  contribution arrives. The order of reads and assignments within a reduction is unspecified, so a
+  test of such a statement needs values that are the same in any order
+  (`test/operations/accum_self_read.ml`). An inlined operand that an earlier statement computed from
+  the target is not seen here: placement is not settled at lowering, and it is recomputed where it
+  is read, after a clear if there is one.
 
 ## Margins and reader reachability
 
