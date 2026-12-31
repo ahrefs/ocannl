@@ -899,8 +899,10 @@ if harness_leg 'isolated test addition'; then
     case $suite in
       test/config) printf '%s\n' tools/test-test-run-width.sh >"$TMP/want" ;;
       arrayjit/test) printf '%s\n' tools/test-machine-verify.sh >"$TMP/want" ;;
-      # A test renamed here can leave ship-pr's evidence lines naming a run that is gone.
-      test/operations) printf '%s\n' "tools/test-merge-build-check-compile.sh --only '#evidence'" >"$TMP/want" ;;
+      # A test renamed here can leave ship-pr's evidence lines naming a run that is gone, and
+      # leg 132 finds a live test's second alias in this file.
+      test/operations) printf '%s\n' "tools/test-merge-build-check-compile.sh --only '#evidence'" \
+        "tools/test-test-run-aliases.sh --only '^132:'" >"$TMP/want" ;;
       *) : >"$TMP/want" ;;
     esac
     if [ "$rc" = 0 ] && cmp -s "$TMP/want" "$out"; then

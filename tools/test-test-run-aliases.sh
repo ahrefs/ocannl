@@ -18,8 +18,9 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 # affected-reads: test/operations/codegen_text_inventory.expected --only '^119:'
+# affected-reads: test/operations/dune --only '^132:'
 #
-# Groups: #options (89, 120, 107, 103, 94, 119), #hermetic (70).
+# Groups: #options (89, 120, 107, 103, 94, 132, 119), #hermetic (70).
 #
 # Legs:
 # 107. capped single-test builds retain stderr before timeout, with plan boundaries.
@@ -57,6 +58,10 @@
 #      qualified golden by its longest test prefix, a directory, a dune file; a helper and an unknown directory exit 1 with
 #      the rest listed; outside the worktree exit 2), and its output read
 #      back as a targets file is the batch it lists.
+# 132. `aliases X.ml` lists the per-test aliases of every rule that runs X.exe,
+#      whatever they are called (gh-ocannl-3230), from this repository's own
+#      `virtual_rejection_boundary` and its `--raise-every-row` rule, and names
+#      on stderr each rule it leaves out.
 # 119. the inventory GPU alias section is a targets file: comments stay, the next
 #      heading stops extraction, EOF works, and uncommented prose is refused.
 
@@ -545,6 +550,16 @@ if [ -z "$sib_detail" ]; then report 0 "$sib_control_label"; else report 1 "$sib
 }
 harness_leg_run '103: a named test'\''s sibling goldens are named, never added to the batch #options' leg_103
 
+tf_aliases() { # TABLE TAG argv...: `aliases` against the table, from the fixture root
+  local table=$1 tag=$2
+  shift 2
+  tf_rc=0
+  (cd "$repeat_root" && REPEAT_TEST_ALIASES=$table PATH=$repeat_bin:$PATH \
+    OCANNL_TOOL_TEST_RUNS=$TMP/tf-aliases-runs tools/test-run.sh aliases "$@") \
+    >"$TMP/$tag.out" 2>"$TMP/$tag.err" || tf_rc=$?
+  tf_out=$(cat "$TMP/$tag.out") tf_err=$(cat "$TMP/$tag.err")
+}
+
 # ---------------------------------------------------------------------------
 # Leg 94: targeted batches from a file, and a test's aliases by family
 # (gh-ocannl-1740)
@@ -676,13 +691,6 @@ fi
 if [ -z "$tf_detail" ]; then report 0 "$tf_hint_label"; else report 1 "$tf_hint_label" "$tf_detail"; fi
 
 tf_detail=
-tf_aliases() { # tag argv...: `aliases` against the table, from the fixture root
-  local rc=0
-  (cd "$repeat_root" && REPEAT_TEST_ALIASES=$tf_table PATH=$repeat_bin:$PATH \
-    OCANNL_TOOL_TEST_RUNS=$TMP/tf-aliases-runs tools/test-run.sh aliases "${@:2}") \
-    >"$TMP/$1.out" 2>"$TMP/$1.err" || rc=$?
-  tf_rc=$rc tf_out=$(cat "$TMP/$1.out") tf_err=$(cat "$TMP/$1.err")
-}
 tf_want_bar='# runtest: run by dune runtest
 @fam/runtest-bar-tf32
 # slow: outside dune runtest; dune build @slow runs them
@@ -699,24 +707,24 @@ tf_want_dir='# runtest: run by dune runtest
 @fam/train-bar'
 # A source, its golden and an absolute path to it are one test; a directory
 # and its dune file are every per-test alias there, aggregates left out.
-tf_aliases tf-al-bar fam/bar.ml fam/bar.tf32.expected "$repeat_root/fam/bar.ml"
+tf_aliases "$tf_table" tf-al-bar fam/bar.ml fam/bar.tf32.expected "$repeat_root/fam/bar.ml"
 { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$tf_want_bar" ] && [ -z "$tf_err" ]; } ||
   tf_detail="bar: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
 # A qualified golden is its test's, by the longest `-` prefix that is a test:
 # `bar-tf32` is a variant alias of its own, never `bar`'s.
 if [ -z "$tf_detail" ]; then
-  tf_aliases tf-al-qual fam/qual-cc-0-0.log.expected fam/bar-tf32.expected
+  tf_aliases "$tf_table" tf-al-qual fam/qual-cc-0-0.log.expected fam/bar-tf32.expected
   { [ "$tf_rc" = 0 ] && [ "$tf_out" = '# runtest: run by dune runtest
 @fam/runtest-bar-tf32
 @fam/runtest-qual' ]; } || tf_detail="qualified: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
 fi
 if [ -z "$tf_detail" ]; then
-  tf_aliases tf-al-dir fam fam/dune
+  tf_aliases "$tf_table" tf-al-dir fam fam/dune
   { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$tf_want_dir" ]; } || tf_detail="dir: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
 fi
 # A helper and a directory dune does not know exit 1, the rest still listed.
 if [ -z "$tf_detail" ]; then
-  tf_aliases tf-al-helper fam/foo.ml fam/helper.ml famless/x.ml
+  tf_aliases "$tf_table" tf-al-helper fam/foo.ml fam/helper.ml famless/x.ml
   { [ "$tf_rc" = 1 ] && [ "$tf_out" = '# runtest: run by dune runtest
 @fam/runtest-foo' ] && grep -qF "fam/helper.ml: fam defines no per-test alias of a test helper" <<<"$tf_err" &&
     grep -qF "affected --files fam/helper.ml" <<<"$tf_err" &&
@@ -725,7 +733,7 @@ if [ -z "$tf_detail" ]; then
 fi
 if [ -z "$tf_detail" ]; then
   mkdir -p "$repeat_root/unlisted"
-  tf_aliases tf-al-unknown unlisted/x.ml
+  tf_aliases "$tf_table" tf-al-unknown unlisted/x.ml
   rmdir "$repeat_root/unlisted"
   { [ "$tf_rc" = 1 ] && [ -z "$tf_out" ] && grep -qF "dune knows no directory unlisted" <<<"$tf_err"; } ||
     tf_detail="unknown directory: exit $tf_rc (want 1); out: $tf_out; err: $tf_err"
@@ -736,7 +744,7 @@ for args in "$TMP/elsewhere.ml|outside this worktree" "nowhere/x.ml|no directory
   IFS='|' read -r arg want <<<"$args"
   : >"$TMP/tf-al-refused.show"
   # shellcheck disable=SC2086 # an empty operand stands for none
-  REPEAT_TEST_SHOW_CALLS=$TMP/tf-al-refused.show tf_aliases tf-al-refused $arg
+  REPEAT_TEST_SHOW_CALLS=$TMP/tf-al-refused.show tf_aliases "$tf_table" tf-al-refused $arg
   { [ "$tf_rc" = 2 ] && [ -z "$tf_out" ] && grep -qF -- "$want" <<<"$tf_err" && [ ! -s "$TMP/tf-al-refused.show" ]; } ||
     tf_detail="refused '$arg': exit $tf_rc (want 2); out: $tf_out; err: $tf_err; listings: $(cat "$TMP/tf-al-refused.show")"
 done
@@ -751,6 +759,121 @@ if [ -z "$tf_detail" ]; then report 0 "$tf_aliases_label"; else report 1 "$tf_al
 rm -rf "$repeat_root/fam" "$repeat_root/famless"
 }
 harness_leg_run '94: targeted batches from a file, and aliases by family #options' leg_94
+
+# ---------------------------------------------------------------------------
+# Leg 132: a test's executable under another alias (gh-ocannl-3230)
+# ---------------------------------------------------------------------------
+# `runtest-virtual_rejection_boundary_raise` runs virtual_rejection_boundary.exe
+# again with --raise-every-row, but is no `NAME-VARIANT` of it, and the alias is
+# on the rule that diffs what the running rule wrote. The leg reads the live
+# dune file, so the pair it pins is the repository's.
+leg_132() {
+  local pin_label="aliases: virtual_rejection_boundary is listed with its --raise-every-row rule's alias"
+  local run_label="aliases: rules that run X.exe are followed to their per-test aliases; the rest are named"
+  local vrb=virtual_rejection_boundary dir=$repeat_root/test/operations detail= table=$TMP/ran-table
+  local live=$HERE/../test/operations # apart from its file: a whole path here would tie every leg to it
+  local head='# runtest: run by dune runtest' raise=test/operations/runtest-virtual_rejection_boundary_raise
+  mkdir -p "$dir"
+  # `..._other` only shares the prefix: no rule ties it to the executable.
+  printf 'test/operations runtest-%s\n' "$vrb" "${vrb}_raise" "${vrb}_other" >"$table"
+  cp "$live/dune" "$dir/dune" || { harness_abandon 'cannot stage the live dune file'; return; }
+  tf_aliases "$table" ran "test/operations/$vrb.ml"
+  { [ "$tf_rc" = 0 ] && [ -z "$tf_err" ] && [ "$tf_out" = "$head
+@test/operations/runtest-$vrb
+@$raise" ]; } || detail="exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
+  # The control: with the running rule on another executable, the alias goes.
+  if [ -z "$detail" ]; then
+    sed "s/{dep:$vrb\\.exe}/{dep:another.exe}/" "$live/dune" >"$dir/dune"
+    tf_aliases "$table" ran "test/operations/$vrb.ml"
+    { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
+@test/operations/runtest-$vrb" ]; } || detail="control: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
+  fi
+  rm -f "$dir/dune"
+  if [ -z "$detail" ]; then report 0 "$pin_label"; else report 1 "$pin_label" "$detail"; fi
+
+  detail=
+  mkdir -p "$repeat_root/ran/deep/sub" "$repeat_root/ran/deep,copy" "$repeat_root/ran/copy" "$repeat_root/ran-broken"
+  cat >"$repeat_root/ran/dune" <<'DUNE'
+(executable (name tool))
+(rule (alias slow-direct) (action (run ./tool.exe --slow)))
+(rule (with-stdout-to first.log (run %{exe:tool.exe})))
+(rule (target second.log) (deps (:log first.log)) (action (with-stdout-to %{target} (run sed p %{log}))))
+(rule (alias runtest-chained) (action (diff chained.expected second.log)))
+(rule (alias runtest-unlisted) (action (run %{dep:tool.exe})))
+(rule (alias smoke) (action (run %{dep:tool.exe})))
+(rule (alias runtest-stranger) (action (run %{dep:deep/tool.exe})))
+(rule (alias runtest-comma) (action (run %{dep:deep,copy/tool.exe})))
+(rule (alias runtest-shelled) (action (system "./tool.exe | sort")))
+(rule (alias runtest-comma-shelled) (action (bash "./deep,copy/tool.exe")))
+(rule (alias runtest-argument) (action (run cat ./tool.exe)))
+(rule (alias runtest-option) (action (run cat --prog=./tool.exe)))
+(rule (alias runtest-path) (action (run tool.exe)))
+(rule (alias runtest-variable) (action (run %{workspace_root}/ran/tool.exe)))
+(rule (alias runtest-elsewhere) (action (chdir deep (run cat ./tool.exe))))
+(cram (deps tool.exe))
+(rule (alias runtest-other) (action (system "./a-tool.exe my.tool.exe")))
+(rule (targets third.log "fourth log")
+ (action (progn (with-stdout-to third.log (run %{exe:tool.exe})) (with-stdout-to "fourth log" (run %{exe:tool.exe} -v)))))
+(rule (alias runtest-third) (action (diff third.expected third.log)))
+(rule (alias runtest-fourth) (action (diff fourth.expected "fourth log")))
+(subdir deep (rule (alias runtest-below) (action (run %{dep:../tool.exe}))))
+DUNE
+  # A name where no path is read is reported, whichever directory it means.
+  local longer='has tool.exe where no path is read, so it may run ran/tool.exe'
+  printf '(test (name reader) (deps ../tool.exe))\n' >"$repeat_root/ran/deep/dune"
+  # Words that would normalize to the namesake beside them, were they paths:
+  # `exec ..` is one component, which the `..` after it takes away.
+  cat >"$repeat_root/ran/deep/sub/dune" <<'DUNE'
+(rule (alias runtest-parent) (deps ../../tool.exe) (action (run sh -c "exec ../../tool.exe")))
+(test (name flagged) (deps ../../tool.exe) (flags (:standard -pp "cpp -P -DPROGRAM=../../tool.exe")))
+(rule (alias runtest-near) (action (run ./tool.exe)))
+DUNE
+  printf '(include rules.inc)\n' >"$repeat_root/ran-broken/dune"
+  printf '%s\n' 'ran slow-direct' 'ran runtest-chained' 'ran runtest-stranger' 'ran smoke' \
+    'ran runtest-comma' 'ran runtest-third' 'ran runtest-fourth' \
+    'ran/deep runtest-below' 'ran/deep runtest-reader' 'ran/deep/sub runtest-parent' 'ran/deep/sub runtest-flagged' \
+    'ran/deep/sub runtest-near' 'ran/deep,copy' 'ran/copy' >"$table"
+  tf_aliases "$table" ran ran/deep/sub/tool.ml
+  { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
+@ran/deep/sub/runtest-near" ] && grep -qF 'ran/deep/sub/dune (alias runtest-parent) has tool.exe where' <<<"$tf_err" &&
+    grep -qF 'ran/deep/sub/dune (alias runtest-flagged) has tool.exe where' <<<"$tf_err"; } ||
+    detail="namesake: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
+  [ -n "$detail" ] || tf_aliases "$table" ran ran/tool.ml
+  [ -n "$detail" ] || { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
+@ran/deep/runtest-below
+@ran/deep/runtest-reader
+@ran/deep/sub/runtest-flagged
+@ran/deep/sub/runtest-parent
+@ran/runtest-chained
+@ran/runtest-fourth
+@ran/runtest-third
+# slow: outside dune runtest; dune build @slow runs them
+@ran/slow-direct" ] && [ "$tf_err" = "aliases: left out: a rule of ran/dune (alias smoke) runs or reads ran/tool.exe under no per-test alias
+aliases: left out: dune lists no alias runtest-unlisted in ran, which runs ran/tool.exe
+aliases: left out: ran/dune (alias runtest-argument) $longer
+aliases: left out: ran/dune (alias runtest-comma-shelled) $longer
+aliases: left out: ran/dune (alias runtest-elsewhere) $longer
+aliases: left out: ran/dune (alias runtest-option) $longer
+aliases: left out: ran/dune (alias runtest-path) $longer
+aliases: left out: ran/dune (alias runtest-shelled) $longer
+aliases: left out: ran/dune (alias runtest-variable) $longer
+aliases: left out: ran/dune (cram stanza) $longer
+aliases: left out: whatever ran-broken/dune runs (unreadable or included dune stanzas)" ]; } ||
+    detail="exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
+  # A path is its whole literal: the comma's directory has the rule, `copy` none.
+  if [ -z "$detail" ]; then
+    tf_aliases "$table" ran 'ran/deep,copy/tool.ml'
+    { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
+@ran/runtest-comma" ] && grep -qF '(alias runtest-comma-shelled) has tool.exe where' <<<"$tf_err"; } || detail="comma: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
+  fi
+  if [ -z "$detail" ]; then
+    tf_aliases "$table" ran ran/copy/tool.ml
+    { [ "$tf_rc" = 1 ] && [ -z "$tf_out" ]; } || detail="copy: exit $tf_rc (want 1); out: $tf_out; err: $tf_err"
+  fi
+  rm -rf "$repeat_root/ran" "$repeat_root/ran-broken"
+  if [ -z "$detail" ]; then report 0 "$run_label"; else report 1 "$run_label" "$detail"; fi
+}
+harness_leg_run '132: a test'\''s executable run under another alias #options' leg_132
 
 # The inventory's hand-off to --targets-file uses the shipping parser through
 # plan, with the existing fake-dune fixture (no kernel is run). Keep every

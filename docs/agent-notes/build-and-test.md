@@ -4884,7 +4884,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   that changes what the test prints and promotes leaves those goldens stale, and only CI says so.
   `plan`, the launch and the digest name such siblings when the batch does not (`sibling-goldens`
   in the run): add them and run again before promoting. It is a note, never a refusal, and adds
-  nothing to the batch. `aliases PATH` lists a test with its variants, and `affected`'s list already
+  nothing to the batch. `aliases PATH` lists a test with its variants and with every other alias whose
+  rule runs its executable (`runtest-NAME_raise`, gh-ocannl-3230), and `affected`'s list already
   holds them, since a variant has its test's stanza as an owner; a base golden changed alone reaches
   only its own alias, because no sibling's rule reads it.
 - **A `(test)` stanza can only diff the one `<name>.expected` beside it**, so a test whose output
@@ -5372,8 +5373,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     a batch built from the test files a change touched asked for `runtest-NAME` where only
     `slow-NAME` exists (`autotune_fission_sketch`, `autotune_batched_companion`,
     `autotune_mma_companion`); the ALIAS REFUSED digest now also names a refused per-test alias's
-    siblings under the other families. It reads names, not the build graph: a helper module names no
-    test (exit 1, pointing at `affected --files`).
+    siblings under the other families. Beside the names it follows the dune files' rules that run the
+    test's executable, through the files they write, to the aliases that check those (gh-ocannl-3230:
+    `runtest-virtual_rejection_boundary_raise` was missed, which cost a red full run); a rule it
+    cannot tie to a per-test alias is an `aliases: left out:` line on stderr. It is not the build
+    graph: a helper module names no test (exit 1, pointing at `affected --files`).
   - A test's alias is not always `runtest-NAME`. Some tests have only variant aliases:
     `declared_temporaries` runs as `runtest-declared_temporaries-plain` and
     `runtest-declared_temporaries-logged`, with no bare `runtest-declared_temporaries`. Others have
