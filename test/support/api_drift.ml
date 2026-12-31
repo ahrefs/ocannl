@@ -259,20 +259,20 @@ let ownership ~paths (dune_path, contents) =
   in
   { generators; public_modules }
 
-let derived_module_inputs ~paths dunes =
+let derived_module_inputs ~paths dune =
   let present = Set.of_list (module String) paths in
-  List.concat_map dunes ~f:(fun dune ->
-      let { generators; public_modules } = ownership ~paths dune in
-      List.filter_map generators ~f:(fun (input, output, config) ->
-          let name =
-            Option.value_exn (Dead_export_scan.module_name_of_source output) |> String.lowercase
-          in
-          let interface = String.chop_suffix_exn output ~suffix:".ml" ^ ".mli" in
-          Option.some_if
-            (Set.mem present input && Set.mem public_modules name && not (Set.mem present interface))
-            (input, output, config)))
+  let { generators; public_modules } = ownership ~paths dune in
+  List.filter_map generators ~f:(fun (input, output, config) ->
+      let name =
+        Option.value_exn (Dead_export_scan.module_name_of_source output) |> String.lowercase
+      in
+      let interface = String.chop_suffix_exn output ~suffix:".ml" ^ ".mli" in
+      Option.some_if
+        (Set.mem present input && Set.mem public_modules name && not (Set.mem present interface))
+        (input, output, config))
 
-let publication_inputs ?(paths = []) ~source contents =
+(* [derived] is the {!derived_module_inputs} of the same Dune file. *)
+let publication_inputs ~derived (source, contents) =
   let libraries =
     consumed_stanzas source contents
     |> List.filter_map ~f:(fun stanza ->
@@ -307,8 +307,7 @@ let publication_inputs ?(paths = []) ~source contents =
         else None)
   in
   let configurations =
-    derived_module_inputs ~paths [ (source, contents) ]
-    |> List.map ~f:(fun (_, output, config) ->
+    List.map derived ~f:(fun (_, output, config) ->
         { name = "derived module " ^ output; line = 1; text = Sexp.to_string_hum config })
   in
   (* Independent Dune stanza order has no OCaml name-resolution meaning. *)
@@ -319,10 +318,11 @@ let publication_inputs ?(paths = []) ~source contents =
     [paths]: generator inputs, included files and the Dune file itself. [read] gives the
     {!declarations} of a file it includes: the caller reads it, so that a refusal names the commit.
 *)
-let dune_sources ~read ~paths ((path, contents) as dune) =
-  List.map (derived_module_inputs ~paths [ dune ]) ~f:(fun (input, _, _) -> input)
+let dune_sources ~read ~paths dune =
+  let derived = derived_module_inputs ~paths dune in
+  List.map derived ~f:(fun (input, _, _) -> input)
   @ followed_includes ~read ~paths dune
-  @ if List.is_empty (publication_inputs ~paths ~source:path contents) then [] else [ path ]
+  @ if List.is_empty (publication_inputs ~derived dune) then [] else [ fst dune ]
 
 (** The sources to read among [paths], the files of one commit: the ordinary ones, and the
     {!dune_sources} of each of [dunes]. *)
@@ -338,7 +338,8 @@ let sources ?(read = fun path -> failwith ("no reader given for " ^ path)) ?(dun
 
 let declarations ?(paths = []) ~source contents =
   if String.equal (Stdlib.Filename.basename source) "dune" then
-    publication_inputs ~paths ~source contents
+    let dune = (source, contents) in
+    publication_inputs ~derived:(derived_module_inputs ~paths dune) dune
   else if String.is_suffix source ~suffix:".sexp" then [ included_configuration source contents ]
   else if String.is_suffix source ~suffix:".mll" || String.is_suffix source ~suffix:".mly" then
     (* This is deliberately a review entry for a generator INPUT. Generating and typechecking a
