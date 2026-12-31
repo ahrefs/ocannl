@@ -570,10 +570,11 @@ leg_122() {
     open my $f, ">>", $ARGV[0] or die $!;
     flock($f, LOCK_EX|LOCK_NB) or die $!;
     POSIX::dup2(fileno($f), 9) >= 0 or die $!; close $f;
+    my $parent = $$;
     my $pid = fork(); die $! unless defined $pid;
     if (!$pid) {
       open my $r, ">", $ARGV[1] or die $!; print $r "$$\n"; close $r;
-      while (!-e $ARGV[2] && kill 0, $ARGV[3]) { select undef, undef, undef, .05 };
+      while (!-e $ARGV[2] && getppid == $parent && kill 0, $ARGV[3]) { select undef, undef, undef, .05 };
       exit;
     }
     POSIX::close(9);
@@ -592,7 +593,7 @@ leg_122() {
      grep -q 'safe to stop' "$TMP/lifecycle.err"; then
     report 0 'lock: a completed holder reports its verdict and safe stop recovery'
   else report 1 'lock: a completed holder reports its verdict and safe stop recovery' "$(cat "$TMP/lifecycle.err")"; fi
-  touch "$TMP/122-child-release"
+  touch "$TMP/122-child-release" || kill -KILL "$child" # the holder ends with its parent
   wait "$child"
   # The real affected entry point takes the lock, then execs this stand-in.
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
