@@ -33,17 +33,19 @@
    Nothing in those lines is a value check: the tuner's own validation and the timings are the
    point.
 
-   [BENCH_FUSED_COLUMNS=1], with [BENCH_TUNE=1] on CUDA or HIP (gh-ocannl-3209): what admitting the
-   fused [coal-n] leaves ([Autotune.model_admits]) gains here. After the search, four routines are
-   re-timed together, each linked twice: what [Autotune.model_default] compiles ([lifted]), what it
-   compiles with those leaves refused to its whole-routine and its per-segment walks ([kept]), and
-   the fused [coal-n] and the uncoalesced whole-routine leaf the search itself read as fastest,
-   taken from the rows it writes to config [autotune_calibration_file]. The run stops where those
-   rows cannot say which leaf that was: a file that held rows before, a row count other than the
-   search's, or a tie. It stops too where a repeated link of the model's pick, which may fall back,
-   reports another pick than the first ([Bench_retime.one_pick]). [BENCH_RETIME_CALLS] (default 24,
-   which balances the visiting order for 4, 6 and 8 links) readings each. A round with a refused
-   reading is dropped whole. One [rank-site: duel] line per comparison carries
+   [BENCH_FUSED_COLUMNS=1], on CUDA or HIP (gh-ocannl-3209): what admitting the fused [coal-n]
+   leaves ([Autotune.model_admits]) gains here. After the search of [BENCH_TUNE=1], four routines
+   are re-timed together, each linked twice: what [Autotune.model_default] compiles ([lifted]), what
+   it compiles with those leaves refused to its whole-routine and its per-segment walks ([kept]),
+   and the fused [coal-n] and the uncoalesced whole-routine leaf the search itself read as fastest,
+   taken from the rows it writes to config [autotune_calibration_file]. Without [BENCH_TUNE] there
+   is no search and the first two are timed alone. The run stops where those rows cannot say which
+   leaf that was: a file that held rows before, a row count other than the search's, or a tie. It
+   stops too where a repeated link of the model's pick, which may fall back, reports another pick
+   than the first ([Bench_retime.one_pick]). [BENCH_RETIME_CALLS] (default 24, which balances the
+   visiting order for 4, 6 and 8 links) readings each. A round with a refused reading is dropped
+   whole. One [rank-site: rounds] line per link lists its readings in the order of the rounds, [-]
+   where refused. One [rank-site: duel] line per comparison carries
    [Bench_retime.controlled_ratio]'s verdict and the median ratio of each identical pair
    ([base_repeat], [variant_repeat]), and the outputs of all links must be equal: every input is a
    small dyadic, so every order sums exactly. [zeros] counts the outputs the relu clipped. *)
@@ -126,22 +128,25 @@ let compile_leaf ctx ~name comp label =
             ])
     ctx comp Ir.Indexing.Empty
 
-(* [timed]: {!Bench_retime.search_readings} of the search. *)
+(* [timed]: {!Bench_retime.search_readings} of the search; without one, the two picks are timed
+   alone. *)
 let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
-  let leaves =
-    Context.lowered_for_decisions ~name ctx comp Ir.Indexing.Empty
-    |> Context.lowered_transform_input |> whole_leaves ctx
+  let searched =
+    Option.map timed ~f:(fun timed ->
+        let leaves =
+          Context.lowered_for_decisions ~name ctx comp Ir.Indexing.Empty
+          |> Context.lowered_transform_input |> whole_leaves ctx
+        in
+        let fastest what ~f =
+          let among = List.filter leaves ~f |> List.map ~f:whole_label in
+          let l, ms = or_refuse (what ^ " leaves") (Bench_retime.fastest timed among) in
+          Stdio.printf "rank-site: fastest site=%s among=%S label=%S search_ms=%.6f\n%!" site what l
+            ms;
+          l
+        in
+        let fused = fastest "fused coal-n" ~f:is_fused_columns in
+        (fused, fastest "uncoalesced" ~f:(fun p -> Option.is_none p.Autotune.sk_coalesce)))
   in
-  let labels ~f = List.filter leaves ~f |> List.map ~f:whole_label in
-  let fused = labels ~f:is_fused_columns in
-  let uncoalesced = labels ~f:(fun p -> Option.is_none p.Autotune.sk_coalesce) in
-  let fastest what among =
-    let l, ms = or_refuse (what ^ " leaves") (Bench_retime.fastest timed among) in
-    Stdio.printf "rank-site: fastest site=%s among=%S label=%S search_ms=%.6f\n%!" site what l ms;
-    l
-  in
-  let fastest_fused = fastest "fused coal-n" fused
-  and fastest_uncoalesced = fastest "uncoalesced" uncoalesced in
   let links = ref 0 in
   let link compile =
     Int.incr links;
@@ -170,7 +175,9 @@ let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
     else fun ~name -> compile_leaf ctx ~name comp label
   in
   let arms =
-    List.dedup_and_sort [ kept; fastest_fused; fastest_uncoalesced ] ~compare:String.compare
+    List.dedup_and_sort
+      (kept :: Option.value_map searched ~default:[] ~f:(fun (f, u) -> [ f; u ]))
+      ~compare:String.compare
     |> List.filter ~f:(fun l -> not (String.equal l lifted))
   in
   let first =
@@ -182,6 +189,14 @@ let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
   let all = List.map (first @ again) ~f:snd in
   let calls = Bench_retime.calls_of_env ~default:24 () in
   let timing, readings = Bench_retime.retime ~calls all in
+  List.iteri
+    (List.zip_exn (first @ again) readings)
+    ~f:(fun i ((label, _), r) ->
+      Stdio.printf "rank-site: rounds site=%s label=%S copy=%d ms=%s\n%!" site label
+        (if i < List.length first then 1 else 2)
+        (String.concat ~sep:","
+           (List.map (Array.to_list r)
+              ~f:(Option.value_map ~default:"-" ~f:(Printf.sprintf "%.6f")))));
   let complete =
     Array.init calls ~f:(fun i -> List.for_all readings ~f:(fun r -> Option.is_some r.(i)))
   in
@@ -207,15 +222,18 @@ let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
   in
   let equal_values = List.for_all values ~f:(Array.equal Float.equal (List.hd_exn values)) in
   List.iter
-    [
-      ("lifted_over_kept", lifted, kept);
-      ("fused_over_uncoalesced", fastest_fused, fastest_uncoalesced);
-      ("fused_over_kept", fastest_fused, kept);
-    ]
+    (("lifted_over_kept", lifted, kept)
+    :: Option.value_map searched ~default:[] ~f:(fun (fused, uncoalesced) ->
+        [ ("fused_over_uncoalesced", fused, uncoalesced); ("fused_over_kept", fused, kept) ]))
     ~f:(fun (what, variant, against) ->
       if String.equal variant against then
-        Stdio.printf "rank-site: duel site=%s what=%s variant=%S base=%S verdict=same\n%!" site what
-          variant against
+        Stdio.printf
+          "rank-site: duel site=%s what=%s variant=%S base=%S verdict=same base_repeat=%.4f \
+           rounds=%d/%d balanced=%b\n\
+           %!"
+          site what variant against
+          (Bench_retime.paired_ratio ~num:(repeat against) ~den:(base against)).ratio
+          (Array.count complete ~f:Fn.id) calls balanced
       else
         let r =
           Bench_retime.controlled_ratio ~base:(base against) ~base_repeat:(repeat against)
@@ -357,10 +375,10 @@ let () =
   let comp = Train.forward result in
   let duel = Option.equal String.equal (Stdlib.Sys.getenv_opt "BENCH_FUSED_COLUMNS") (Some "1") in
   let ctx = Context.auto () in
-  if duel && not (tune && (Context.backend_facts ctx).Ir.Backend_intf.seeds_untuned_default) then
-    failwith "bench_rank_site: BENCH_FUSED_COLUMNS=1 needs BENCH_TUNE=1 on CUDA or HIP";
+  if duel && not (Context.backend_facts ctx).Ir.Backend_intf.seeds_untuned_default then
+    failwith "bench_rank_site: BENCH_FUSED_COLUMNS=1 needs CUDA or HIP";
   let calibration_file = Utils.registered_text ~arg_name:"autotune_calibration_file" in
-  if duel then
+  if duel && tune then
     or_refuse "BENCH_FUSED_COLUMNS=1 needs a new --ocannl_autotune_calibration_file"
       (Bench_retime.claim_calibration_file calibration_file);
   let ms = Option.value_map ~default:"n/a" ~f:(Printf.sprintf "%.6f") in
@@ -469,6 +487,7 @@ let () =
           (Bench_retime.bounds_fields ~name:"pick_ms" pick_s)
           (Bench_retime.bounds_fields ~name:"untuned_ms" untuned_s)
           (Autotune.timing_string timing));
+  if duel && not tune then fused_columns_duel ~site ~name ~timed:None ctx comp result;
   if tune then
     let report = ref None in
     let phase_trace =
@@ -527,4 +546,4 @@ let () =
             |> Bench_retime.search_readings ~candidates_timed:r.Autotune.candidates_timed
             |> or_refuse "the search's calibration rows"
           in
-          fused_columns_duel ~site ~name ~timed ctx comp result
+          fused_columns_duel ~site ~name ~timed:(Some timed) ctx comp result
