@@ -415,6 +415,7 @@ await_fixture_ready() { # MARKER [ATTEMPTS] -- never assume the fixture arrived
 }
 cleanup_fixture() {
   if declare -F lifecycle_cleanup >/dev/null; then lifecycle_cleanup; fi
+  if [ -n "${life_lease:-}" ]; then kill -KILL "$life_lease" 2>/dev/null; wait "$life_lease" 2>/dev/null; fi
   # Leg 4's zombie maker STOPS ITSELF and is resumed at the end of the leg.
   # Interrupted in between, nothing else would ever resume it: it would be
   # reparented to PID 1 still stopped, still holding its zombie child. Killing

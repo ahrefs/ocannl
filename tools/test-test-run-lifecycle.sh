@@ -92,10 +92,25 @@ life_runs=$TMP/lifecycle-runs
 life_bin=$TMP/lifecycle-bin
 life_prefix=$TMP/lifecycle
 life_pid= life_run=
-# A fixture that a nested test-run.sh starts is no child of this harness. One that holds a lock
-# lives until it is released or killed, or this pid is gone, never for a fixed time: the command
-# that must meet the lock can be slower than any (gh-ocannl-3276).
-export LIFECYCLE_HARNESS=$$
+# A fixture that a nested test-run.sh starts is no child of this harness. One that holds a lock, or
+# waits, does so while the lease is alive: a process of this harness that ends with it. So no
+# fixture ends at a fixed time, before a slow command has met its lock (gh-ocannl-3276), and
+# ending the lease releases every fixture, also one that comes up late, with no file written.
+life_lease_start() {
+  perl -e 'sleep 1 while getppid == $ARGV[0]' "$$" </dev/null >/dev/null 2>&1 &
+  life_lease=$! # cleanup_fixture ends it with the harness
+  export LIFECYCLE_LEASE=$life_lease
+}
+life_release_all() { # the fixtures up now end; the next ones have a new lease
+  kill -KILL "$life_lease" 2>/dev/null; wait "$life_lease" 2>/dev/null
+  life_lease_start
+}
+life_release() { # MARKER -- the fixtures waiting for it go on; without it, every fixture ends
+  touch "$1" && return
+  report 1 "lifecycle: ${1##*/} was written"
+  life_release_all
+}
+life_lease_start
 mkdir -p "$life_root/tools" "$life_root/scripts" "$life_runs" "$life_bin"
 cp "$SRC" "$life_root/tools/test-run.sh"
 stage_shared "$life_root"
@@ -108,7 +123,7 @@ case $1 in
   fail65) exit 65 ;;
   hold)
     touch "$LIFECYCLE_PREFIX.ready"
-    exec perl -e 'while (!-e "$ARGV[0].release" && kill 0, $ENV{LIFECYCLE_HARNESS}) { select undef, undef, undef, .05 }' "$LIFECYCLE_PREFIX"
+    exec perl -e 'while (!-e "$ARGV[0].release" && kill 0, $ENV{LIFECYCLE_LEASE}) { select undef, undef, undef, .05 }' "$LIFECYCLE_PREFIX"
     ;;
   background)
     # The child closes the lock as well: lock freedom alone cannot prove the
@@ -208,6 +223,7 @@ life_no_survivors() {
 lifecycle_abandoned() { # LEG
   report 1 "lifecycle: $1 abandoned after a fixture failure; its later checks did not run"
   lifecycle_cleanup
+  life_release_all
 }
 lifecycle_core() {
 life_capture run --cap 30 ok
@@ -618,16 +634,16 @@ leg_122() {
 #!/usr/bin/env bash
 [ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ] && exit 0
 exec perl -e '
-  open my $f, ">", "$ARGV[0].query-ready" or die $!;
-  print $f "$$\n"; close $f;
-  while (!-e "$ARGV[0].query-release" && kill 0, $ENV{LIFECYCLE_HARNESS}) { select undef, undef, undef, .05 }
+  open my $f, ">", "$ARGV[0].query-ready.tmp" or die $!;
+  print $f "$$\n" or die $!; close $f or die $!;
+  rename "$ARGV[0].query-ready.tmp", "$ARGV[0].query-ready" or die $!;
+  while (!-e "$ARGV[0].query-release" && kill 0, $ENV{LIFECYCLE_LEASE}) { select undef, undef, undef, .05 }
 ' "$LIFECYCLE_PREFIX"
 EOF
   life affected >"$TMP/122-query.out" 2>"$TMP/122-query.err" &
   query_pid=$!
   if ! await_fixture_ready "$life_prefix.query-ready"; then
-    # Released, not killed: its launch then returns with the lock free, however late it gets there.
-    touch "$life_prefix.query-release"
+    life_release_all
     harness_wait_child "$query_pid" life_dead 'lock: the abandoned query returns' 600
     harness_abandon "the affected query never became ready: $(cat "$TMP/122-query.err")"; return
   fi
@@ -637,7 +653,7 @@ EOF
      ! grep -qF "$completed" "$TMP/lifecycle.err" && ! grep -q 'stop ' "$TMP/lifecycle.err"; then
     report 0 'lock: affected query refusal names the query and says wait, never stop the completed run'
   else report 1 'lock: affected query refusal names the query and says wait, never stop the completed run' "$(cat "$TMP/lifecycle.err")"; fi
-  touch "$life_prefix.query-release"
+  life_release "$life_prefix.query-release"
   wait "$query_pid"
   life_capture run --cap 30 ok
   life_check 0 'verdict: pass' 'query completion releases the lock for a run'
@@ -664,29 +680,30 @@ EOF
   cat >"$life_bin/dune" <<'EOF'
 #!/usr/bin/env bash
 exec perl -MPOSIX -e '
-  my $held = sub { !-e "$ARGV[0].$_[0]-release" && kill 0, $ENV{LIFECYCLE_HARNESS} };
+  my $held = sub { kill 0, $ENV{LIFECYCLE_LEASE} };
   if ($ENV{QUERY_MODE} eq "mixed") {
     my $escape = fork(); die $! unless defined $escape;
     if (!$escape) {
       setsid() >= 0 or die $!;
       open my $r, ">", "$ARGV[0].escape" or die $!;
       print $r "$$\n"; close $r;
-      while ($held->("holder")) { select undef, undef, undef, .05 }
+      while ($held->()) { select undef, undef, undef, .05 }
       exit;
     }
-    while (!-s "$ARGV[0].escape" && $held->("holder")) { select undef, undef, undef, .05 }
+    while (!-s "$ARGV[0].escape" && $held->()) { select undef, undef, undef, .05 }
   }
   my $child = fork(); die $! unless defined $child;
   if (!$child) {
     setsid() >= 0 or die $! if $ENV{QUERY_MODE} eq "detached";
-    open my $r, ">", "$ARGV[0].retained" or die $!;
-    print $r "$$\n"; close $r;
-    while ($held->("holder")) { select undef, undef, undef, .05 }
+    open my $r, ">", "$ARGV[0].retained.tmp" or die $!;
+    print $r "$$\n" or die $!; close $r or die $!;
+    rename "$ARGV[0].retained.tmp", "$ARGV[0].retained" or die $!;
+    while ($held->()) { select undef, undef, undef, .05 }
     exit;
   }
-  while (!-s "$ARGV[0].retained" && $held->("holder")) { select undef, undef, undef, .05 }
+  while (!-s "$ARGV[0].retained" && $held->()) { select undef, undef, undef, .05 }
   if ($ENV{QUERY_MODE} =~ /^(live|query-token|cancel-.*)$/) {
-    while ($held->("query")) { select undef, undef, undef, .05 }
+    while (!-e "$ARGV[0].query-release" && $held->()) { select undef, undef, undef, .05 }
   }
 ' "$LIFECYCLE_PREFIX"
 EOF
@@ -717,7 +734,7 @@ if [ "$1" = -MPOSIX ] && [[ "$3" = *"cannot isolate query"* ]]; then
       exec @ARGV; die $!;
     }
     my $release = "$ENV{LIFECYCLE_PREFIX}.zombie-release";
-    my $held = sub { !-e $release && kill 0, $ENV{LIFECYCLE_HARNESS} };
+    my $held = sub { !-e $release && kill 0, $ENV{LIFECYCLE_LEASE} };
     while ($held->() && qx{ps -o stat= -p $p} !~ /^\s*Z/) { select undef, undef, undef, .05 }
     open my $r, ">", "$ENV{LIFECYCLE_PREFIX}.zombie-ready" or die $!; close $r;
     while ($held->()) { select undef, undef, undef, .05 }
@@ -732,7 +749,7 @@ EOF
     query_pid=$!
     if ! await_fixture_ready "$life_prefix.retained"; then
       report 1 "query recovery: $mode fixture ready" "$(cat "$TMP/123-query.err")"
-      touch "$life_prefix.holder-release" "$life_prefix.query-release" "$life_prefix.zombie-release"
+      life_release_all
       harness_wait_child "$query_pid" life_dead "query recovery: the abandoned $mode query returns" 600
       # A holder that comes up after that still has the lock for a moment.
       life_await_idle || report 1 "query recovery: the abandoned $mode query's lock is free again"
@@ -747,7 +764,7 @@ EOF
       zombie)
         if ! await_fixture_ready "$life_prefix.zombie-ready"; then
           report 1 'query recovery: zombie fixture ready'
-          touch "$life_prefix.zombie-release"
+          life_release "$life_prefix.zombie-release"
           wait "$query_pid"
         fi
         unlink "$life_bin/perl"
@@ -773,7 +790,7 @@ EOF
       cancel-*)
         if [ -z "$keeper" ]; then
           report 1 'query cancellation: no isolated wrapper identity in old record'
-          touch "$life_prefix.query-release"; wait "$query_pid"
+          life_release "$life_prefix.query-release"; wait "$query_pid"
           harness_kill_recorded "$TMP/123-holder-pid" "$TMP/123-holder-token"
           continue
         fi
@@ -794,7 +811,7 @@ EOF
         else report 1 "query cancellation: $signal relayed and query reaped (exit $expected)" "exit $cancel_rc"; fi
         # A subject without forwarding can leave the query alive. Release
         # that controlled wait as well before checking/cleaning the fixture.
-        touch "$life_prefix.query-release"
+        life_release "$life_prefix.query-release"
         harness_kill_recorded "$TMP/123-holder-pid" "$TMP/123-holder-token"
         life_await_dead "$query_child"
         life_capture lock-status
@@ -839,7 +856,7 @@ EOF
          grep -q 'query recovery refused' "$TMP/lifecycle.err"; then
         report 0 "query recovery: refuses $mode without reaping holder"
       else report 1 "query recovery: refuses $mode without reaping holder" "$(cat "$TMP/lifecycle.out" "$TMP/lifecycle.err")"; fi
-      case $mode in live | query-token) touch "$life_prefix.query-release"; wait "$query_pid" ;; esac
+      case $mode in live | query-token) life_release "$life_prefix.query-release"; wait "$query_pid" ;; esac
       harness_kill_recorded "$TMP/123-holder-pid" "$TMP/123-holder-token"
       life_await_dead "$holder"
       if [ -n "$escape" ]; then
@@ -848,7 +865,7 @@ EOF
       fi
       [ "$mode" != unrelated ] || life_wait_child
     fi
-    if [ "$mode" = zombie ]; then touch "$life_prefix.zombie-release"; wait "$query_pid"; fi
+    if [ "$mode" = zombie ]; then life_release "$life_prefix.zombie-release"; wait "$query_pid"; fi
     cp "$TMP/123-owner" "$owner"
     # Release checks use a real lock attempt, never a process disappearance.
     life_capture lock-status
@@ -889,7 +906,7 @@ wait_query() {
   query_pid=$!
   wait_query_ready
 }
-wait_query_end() { touch "$life_prefix.query-release"; wait "$query_pid"; query_pid=; }
+wait_query_end() { life_release "$life_prefix.query-release"; wait "$query_pid"; query_pid=; }
 wait_launch() { # ARG...: a launch in the background, in $waiter
   "${wait_life[@]}" "$life_root/tools/test-run.sh" "$@" >"$wait_out" 2>"$wait_err" &
   waiter=$!
@@ -946,7 +963,7 @@ wait_cancelled() { # MODE
       await_fixture_ready "$life_prefix.publish-held" ||
         { wait_check 1 "$mode: the retry took the lock"; return 1; }
       if [ "$mode" = group ]; then kill -TERM -- "-$waiter"
-      else kill -TERM "$waiter"; touch "$life_prefix.publish-release"; fi ;;
+      else kill -TERM "$waiter"; life_release "$life_prefix.publish-release"; fi ;;
   esac
   wait_done "the cancelled $mode"
   [ -z "$query_pid" ] || wait_query_end
@@ -999,7 +1016,7 @@ case ${1:-} in
     exit 1 ;;
 esac
 exec perl -e '
-  my $held = sub { !-e "$ARGV[0].query-release" && kill 0, $ENV{LIFECYCLE_HARNESS} };
+  my $held = sub { !-e "$ARGV[0].query-release" && kill 0, $ENV{LIFECYCLE_LEASE} };
   if ($ENV{QUERY_LEFTOVER}) {
     my $p = fork(); die $! unless defined $p;
     if (!$p) {
@@ -1100,7 +1117,7 @@ EOF
      ! grep -q 'waiting up to' "$TMP/lifecycle.err"; then
     report 0 'query wait: prepush does not wait once its list is made'
   else report 1 'query wait: prepush does not wait once its list is made' "exit $life_rc; $(cat "$TMP/lifecycle.err")"; fi
-  touch "$life_prefix.query-release"
+  life_release "$life_prefix.query-release"
   [ -z "$query" ] || life_await_dead "$query"
 
   # Negative control: a live run is refused at once, under the default bound.
@@ -1112,7 +1129,7 @@ EOF
      ! grep -q 'waiting up to' "$TMP/lifecycle.err" && ! life_dead "$waiter"; then
     report 0 'negative control: a live run is refused, not waited for'
   else report 1 'negative control: a live run is refused, not waited for' "exit $life_rc; $(cat "$TMP/lifecycle.err")"; fi
-  touch "$life_prefix.release"
+  life_release "$life_prefix.release"
   wait_done 'the held run'
 
   wait_cancelled run || return 1
@@ -1130,7 +1147,7 @@ EOF
       my $file = lc $name;
       my $hold = qq~if (\$ENV{${name}_HOLD}) {
         open my \$h, ">", "\$ENV{LIFECYCLE_PREFIX}.$file-held" or die \$!; close \$h;
-        while (!-e "\$ENV{LIFECYCLE_PREFIX}.$file-release" && kill 0, \$ENV{LIFECYCLE_HARNESS}) { select undef, undef, undef, .01 }
+        while (!-e "\$ENV{LIFECYCLE_PREFIX}.$file-release" && kill 0, \$ENV{LIFECYCLE_LEASE}) { select undef, undef, undef, .01 }
       }
       ~;
       die "$name seam missing or duplicated" unless ($s =~ s/\Q$seam\E/$hold$seam/g) == 1;
@@ -1155,7 +1172,7 @@ EOF
   READ_HOLD=1 wait_launch run --cap 30 ok
   await_fixture_ready "$life_prefix.read-held" || { wait_check 1 'the attempt failed on the query'; return 1; }
   wait_query_end
-  touch "$life_prefix.read-release"
+  life_release "$life_prefix.read-release"
   wait_done 'the launch whose query ended'
   ok=1; [ "$harness_child_rc" = 0 ] && ! grep -q 'waiting up to' "$wait_err" && ok=0
   wait_check "$ok" 'a query that ends during the attempt costs one more attempt, not a refusal'
@@ -1184,7 +1201,7 @@ EOF
     ok=1; [ "$retries" -eq "$want" ] && ok=0
     report "$ok" "query wait: that refusal pauses for a keeper as often as one retry does: finished $n" \
       "$((retries)) pauses, not $want"
-    touch "$life_prefix.publish-release"
+    life_release "$life_prefix.publish-release"
     wait_done 'the run in its gap'
     [ "$harness_child_rc" = 0 ] || wait_check 1 'the run in its gap runs'
   done
@@ -1197,7 +1214,7 @@ EOF
     { report 1 'query wait: the query paused before publishing' "$(cat "$TMP/131-query.err")"; return 1; }
   wait_refused run --cap 30 ok
   wait_gap_check 'a query in its gap is refused (the accepted limit)'
-  touch "$life_prefix.publish-release"
+  life_release "$life_prefix.publish-release"
   wait_query_ready || return 1
   wait_launch run --cap 30 ok
   ok=1; wait_notice && ok=0
@@ -1209,8 +1226,7 @@ EOF
 leg_131() {
   local query_pid= query= waiter=
   wait_legs || lifecycle_abandoned 131
-  # Whatever an abandoned part left: each ends once released.
-  touch "$life_prefix.query-release" "$life_prefix.publish-release" "$life_prefix.read-release" "$life_prefix.release"
+  # Whatever an abandoned part left has ended: lifecycle_abandoned released it.
   [ -z "$waiter" ] || harness_wait_child "$waiter" life_dead 'query wait: the abandoned launch returns' 300
   [ -z "$query_pid" ] || wait "$query_pid"
   rm -f "$life_root/tools/affected-tests.sh" "$life_root/tools/merge-build-check.sh" \
@@ -1261,9 +1277,9 @@ leg_124() {
     die "keeper probe seam missing or duplicated" if $at < 0 || index($s, $seam, $at + 1) >= 0;
     substr($s, $at, length $seam) = $seam . q~
       open my $ready, ">", "$ENV{LIFECYCLE_PREFIX}.probe-ready" or die $!; close $ready;
-      while (!-e "$ENV{LIFECYCLE_PREFIX}.probe-release" && kill 0, $ENV{LIFECYCLE_HARNESS}) { select undef, undef, undef, .01 }
+      while (!-e "$ENV{LIFECYCLE_PREFIX}.probe-release" && kill 0, $ENV{LIFECYCLE_LEASE}) { select undef, undef, undef, .01 }
       if ($ENV{PROBE_HOLDER}) {
-        while (!-e "$ENV{LIFECYCLE_PREFIX}.retire-release" && kill 0, $ENV{LIFECYCLE_HARNESS}) { select undef, undef, undef, .01 }
+        while (!-e "$ENV{LIFECYCLE_PREFIX}.retire-release" && kill 0, $ENV{LIFECYCLE_LEASE}) { select undef, undef, undef, .01 }
       }
 ~;
     my $yield = q~select undef, undef, undef, .02;~;
@@ -1309,10 +1325,11 @@ exec perl -e '
   my $p = fork(); die $! unless defined $p;
   if (!$p) {
     open my $r, ">", "$ARGV[0].probe-holder" or die $!; print $r "$$\n"; close $r;
-    select undef, undef, undef, .05 while kill 0, $ENV{LIFECYCLE_HARNESS};
+    select undef, undef, undef, .05 while kill 0, $ENV{LIFECYCLE_LEASE};
     exit;
   }
-  while (!-s "$ARGV[0].probe-holder") { select undef, undef, undef, .01 }
+  # The harness waits for this query to return, so the limit of await_fixture_ready is kept here.
+  for (1 .. 600) { exit if -s "$ARGV[0].probe-holder"; select undef, undef, undef, .05 }
 ' "$LIFECYCLE_PREFIX"
 EOF
   for mode in launch recovery recovery-token; do
@@ -1324,14 +1341,25 @@ EOF
     if [ "$mode" = launch ]; then
       PROBE_HOLDER=0 life affected >"$TMP/124-query.out" 2>"$TMP/124-query.err"
       if ! await_fixture_ready "$life_prefix.probe-ready"; then
-        report 1 'keeper probe: launch collision ready'; touch "$life_prefix.probe-release"; break
+        report 1 'keeper probe: launch collision ready'; life_release_all; break
       fi
       keeper=$(cut -f5 "$(life paths owner)")
       life run --cap 30 ok >"$TMP/124-result.out" 2>"$TMP/124-result.err" &
     else
       PROBE_HOLDER=1 life affected >"$TMP/124-query.out" 2>"$TMP/124-query.err"
+      if [ ! -s "$life_prefix.probe-holder" ]; then
+        report 1 "keeper probe: $mode holder ready" "$(cat "$TMP/124-query.err")"
+        life_release_all
+        life_await_idle || report 1 "keeper probe: the abandoned $mode holder's lock is free again"
+        break
+      fi
       ps_token "$(cat "$life_prefix.probe-holder")" >"$life_prefix.probe-holder-token"
       keeper=$(cut -f5 "$(life paths owner)")
+      # Without it the keeper alone would hold the lock, and recovery would have nothing to reap.
+      if proc_identity_matches "$life_prefix.probe-holder" "$life_prefix.probe-holder-token" &&
+         [ "$(life lock-status)" = held ]; then
+        report 0 "keeper probe: $mode starts while the query's holder has the lock"
+      else report 1 "keeper probe: $mode starts while the query's holder has the lock"; fi
       PROBE_MODE=$mode life recover-query >"$TMP/124-result.out" 2>"$TMP/124-result.err" &
     fi
     launcher=$!
@@ -1343,7 +1371,7 @@ EOF
       keeper_token=$(ps_token "$keeper")
       [ -n "$keeper_token" ] || report 1 "keeper probe: $mode keeper has a readable start token before release"
     fi
-    touch "$life_prefix.probe-release"
+    life_release "$life_prefix.probe-release"
     harness_wait_child "$launcher" life_dead "keeper probe: $mode returns" 300
     result=$harness_child_rc
     if [ "$mode" = launch ]; then
@@ -1358,7 +1386,7 @@ EOF
       else report 1 "keeper probe: $mode settles after keeper retirement" "exit $result; $(cat "$TMP/124-result.out" "$TMP/124-result.err")"; fi
       harness_kill_recorded "$life_prefix.probe-holder" "$life_prefix.probe-holder-token"
       # A recovery that failed before it retired the keeper left it paused, holding the lock.
-      touch "$life_prefix.retire-release"
+      life_release "$life_prefix.retire-release"
     fi
     life_await_dead "$keeper" || report 1 "keeper probe: $mode keeper retires"
     # A dead keeper can retain its identity. Check it while the ancestor is
