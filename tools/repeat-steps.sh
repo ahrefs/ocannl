@@ -158,13 +158,14 @@ repeat_failure_counts() {
     awk -F '\t' -v completed="$completed" '
       !($2 in count) { name[++n] = $2; count[$2] = 0 }
       $1 == "" { operand[$2]; next }
-      { at[$2, ++count[$2]] = $1; if (!($2 in operand) && $2 !~ /^\(/) unplaced = 1 }
+      { c = ++count[$2]; at[$2, c] = $1; if (!($2 in operand) && $2 !~ /^\(/) unplaced = 1 }
       END {
         for (i = 1; i <= n; i++) {
           c = count[name[i]]
           printf "repeat:   %s: %s%d of %d", name[i], ((name[i] in operand) && unplaced) ? "at least " : "", c, completed
           if (c > 0 && c < completed) {
-            printf " (iteration%s", c == 1 ? "" : "s"
+            # Parenthesized: a bare comparison in a print list is a syntax error to the awk of macOS.
+            printf " (iteration%s", (c == 1 ? "" : "s")
             for (k = 1; k <= c; k++) printf " %s", at[name[i], k]
             printf ")"
           }

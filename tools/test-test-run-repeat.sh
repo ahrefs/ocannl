@@ -1184,8 +1184,8 @@ repeat:   @t/runtest-det: 0 of 4" ]; } || direct_detail="tally: exit $direct_rc:
   harness_dune_colour direct_tally color "$direct_want" @t/runtest-tally-gold @t/runtest-tally-exit
   [ -n "$direct_detail" ] || grep -q $'\033\\[[0-9;]*m+++ ' "$direct_dir/iteration-2/stderr" ||
     direct_detail="color: dune printed no colored header: $(cat "$direct_dir/iteration-2/stderr")"
-  # dune >= 3.25 names an alias action by its digest, which an older one is given here: the program of that action is also the
-  # program of `det`, whose own process no iteration's dune has.
+  # dune >= 3.25 names an alias action by its digest, which an older one is given here: the
+  # program of that action is also the program of `det`, whose own process no iteration's dune has.
   mv "$direct_root/tools/action-durations.sh" "$direct_root/tools/action-durations-named.sh"
   printf '#!/usr/bin/env bash\nset -o pipefail\nbash "$(dirname "$0")/action-durations-named.sh" "$@" | sed "s|@t/runtest-tally-act|@t/(anonymous-0abc1)|g"\n' \
     >"$direct_root/tools/action-durations.sh"
