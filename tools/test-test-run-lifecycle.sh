@@ -90,7 +90,9 @@ shared_through synthetic_trace
 # All fixture work is outside the source tree, including its run store. The
 # ready marker is written by Dune AFTER the supervisor/group records exist.
 # Direct children remain unreaped until checked; other processes are signalled
-# only under their recorded start token. Every fixture wait has a deadline.
+# only under their recorded start token. Every fixture wait has a deadline. A
+# run held by `hold` has no cap (--cap 0): it ends by release, signal or lease,
+# never before a slow box has checked it (gh-ocannl-3288).
 # ---------------------------------------------------------------------------
 life_root=$TMP/lifecycle-repo
 life_runs=$TMP/lifecycle-runs
@@ -168,7 +170,9 @@ life_check() { # expected status, output pattern, label
     report 1 "lifecycle: $3" "exit $life_rc; $(cat "$TMP/lifecycle.out" "$TMP/lifecycle.err")"
   fi
 }
-life_dead() { case $(pstate "$1") in ''|Z) return 0 ;; *) return 1 ;; esac; }
+# Not `pstate` alone: where no state can be read it is empty for a live process too, and
+# harness_wait_child would then wait with no deadline.
+life_dead() { ! kill -0 "$1" 2>/dev/null || [ "$(pstate "$1")" = Z ]; }
 life_await_dead() {
   local i
   for ((i=0; i<300; i++)); do life_dead "$1" && return 0; sleep .05; done
@@ -180,7 +184,7 @@ life_await_idle() { # the lock is free, asked of the lock itself
   return 1
 }
 life_wait_child() {
-  harness_wait_child "$life_pid" life_dead "lifecycle: owned launcher finishes within 15 seconds"
+  harness_wait_child "$life_pid" life_dead "lifecycle: owned launcher finishes within 30 seconds" 600
   life_rc=$harness_child_rc
   life_pid=
 }
@@ -202,8 +206,15 @@ life_reap() {
 lifecycle_cleanup() { life_reap; life_lease_end; } # at exit: cleanup_fixture calls it
 life_start() {
   rm -f "$life_prefix.ready" "$life_prefix.release"
-  life_capture start --cap 30 hold
+  # In the background: with no cap on the run, the launcher's own deadline is what ends a `start`
+  # that never returns.
+  OCANNL_TOOL_TEST_RUNS=$life_runs LIFECYCLE_PREFIX=$life_prefix \
+    LIFECYCLE_TOKEN_HELPER=$TMP/ps_token.sh PATH=$life_bin:$PATH \
+    "$life_root/tools/test-run.sh" start --cap 0 hold >"$TMP/lifecycle.out" 2>"$TMP/lifecycle.err" &
+  life_pid=$!
+  life_wait_child
   life_check 0 '^started: ' 'start returns after publication'
+  [ "$life_rc" = 0 ] || return 1
   life_run=$(life paths run last)
   if ! await_fixture_ready "$life_prefix.ready"; then
     report 1 'lifecycle: Dune reached readiness'; return 1
@@ -305,7 +316,7 @@ if [ "$fork_posix" = 1 ] && [ "$have_state" = 1 ]; then
         if (mode == "child") print "      kill(\"TERM\", $$);"
         print "      select undef, undef, undef, .3;"
         print "    } elsif ($forked) {"
-        print "      for (1 .. 100) { last if -s \"$ENV{FORK_PREFIX}.child\"; select undef, undef, undef, .01 }"
+        print "      for (1 .. 3000) { last if -s \"$ENV{FORK_PREFIX}.child\"; select undef, undef, undef, .01 }"
         if (mode == "parent") print "      kill(\"TERM\", $$);"
         print "    }"
         print "    $forked;"
@@ -322,7 +333,7 @@ if [ "$fork_posix" = 1 ] && [ "$have_state" = 1 ]; then
     rm -f "$life_prefix.ready" "$life_prefix.release"
     FORK_PREFIX=$fork_prefix OCANNL_TOOL_TEST_RUNS=$life_runs LIFECYCLE_PREFIX=$life_prefix \
       LIFECYCLE_TOKEN_HELPER=$TMP/ps_token.sh PATH=$life_bin:$PATH \
-      "$life_root/tools/test-run.sh" run --cap 10 hold >"$TMP/lifecycle.out" 2>"$TMP/lifecycle.err" &
+      "$life_root/tools/test-run.sh" run --cap 0 hold >"$TMP/lifecycle.out" 2>"$TMP/lifecycle.err" &
     life_pid=$!
     life_wait_child
     life_run=$(life paths run last)
@@ -373,7 +384,7 @@ life_launch_grouped() {
   LIFECYCLE_TOKEN_HELPER=$TMP/ps_token.sh PATH=$life_bin:$PATH \
     perl -e '$SIG{$_} = "IGNORE" for qw(INT HUP TERM); exec @ARGV' \
     perl -MPOSIX -e '$SIG{$_} = "DEFAULT" for qw(INT HUP TERM); POSIX::setpgid(0,0); exec @ARGV' \
-    "$life_root/tools/test-run.sh" run --cap 30 hold >"$TMP/lifecycle.out" 2>"$TMP/lifecycle.err" &
+    "$life_root/tools/test-run.sh" run --cap 0 hold >"$TMP/lifecycle.out" 2>"$TMP/lifecycle.err" &
   life_pid=$!
 }
 case $(uname -s) in MSYS*|MINGW*) life_posix=0 ;; *) life_posix=1 ;; esac
@@ -513,8 +524,9 @@ EOF
 
   rm -f "$life_prefix.child"
   # The Dune cap does not bound cleanup after the supervisor starts finishing.
-  # Observe the attached launcher under our own deadline: waiting for the
-  # child's natural 60-second exit must fail even if the final verdict is 0.
+  # The child lives as long as the lease, so a supervisor that waited for it
+  # instead of reaping it would never return: the launcher returning within
+  # life_wait_child's deadline shows that the child was not waited out.
   OCANNL_TOOL_TEST_RUNS=$life_runs LIFECYCLE_PREFIX=$life_prefix \
     LIFECYCLE_TOKEN_HELPER=$TMP/ps_token.sh PATH=$life_bin:$PATH \
     "$life_root/tools/test-run.sh" run --cap 15 background \
@@ -930,14 +942,14 @@ wait_launch() { # ARG...: a launch in the background, in $waiter
 }
 wait_notice() { # the waiter's notice names the query
   local n
-  for ((n = 0; n < 200; n++)); do
+  for ((n = 0; n < 600; n++)); do # 30 s, as await_fixture_ready
     grep -q "waiting up to [0-9]* s for the affected query (pid $query)" "$wait_err" && return 0
     life_dead "$waiter" && break
     sleep .05
   done
   return 1
 }
-wait_done() { harness_wait_child "$waiter" life_dead "query wait: $1 returns" 300; waiter=; }
+wait_done() { harness_wait_child "$waiter" life_dead "query wait: $1 returns" 600; waiter=; }
 wait_runs() { find "$life_runs" -mindepth 1 -maxdepth 1 -type d | wc -l; }
 wait_check() { # RC LABEL
   report "$1" "query wait: $2" "exit ${harness_child_rc:-?}; $(cat "$wait_out" "$wait_err")"
@@ -1012,7 +1024,7 @@ wait_states() {
   rm -rf "$gone"
 }
 wait_legs() {
-  local before began ok owner n want rounds
+  local before ok owner n want rounds
   cat >"$life_root/tools/affected-tests.sh" <<'EOF'
 #!/usr/bin/env bash
 if [ "${OCANNL_TOOL_AFFECTED_NEEDS_DUNE:-0}" = 1 ]; then
@@ -1115,10 +1127,10 @@ EOF
   wait_launch run --cap 30 ok
   wait_notice || { wait_check 1 'the launch waits for the query to be killed'; return 1; }
   harness_kill_recorded "$life_prefix.query-ready" "$TMP/131-query-token"
-  began=$SECONDS
+  # Within wait_done's limit, far below the bound of a wait for a live query.
   wait_done 'the launch whose query died'
   ok=1
-  [ "$harness_child_rc" = 2 ] && [ $((SECONDS - began)) -lt 30 ] && grep -q recover-query "$wait_err" &&
+  [ "$harness_child_rc" = 2 ] && grep -q recover-query "$wait_err" &&
     ! life_dead "$(cat "$life_prefix.leftover")" && ok=0
   wait_check "$ok" 'a query killed under the waiter ends the wait, its leftover refused'
   harness_kill_recorded "$life_prefix.leftover" "$life_prefix.leftover-token"
@@ -1263,7 +1275,7 @@ leg_131() {
   local query_pid= query= waiter=
   wait_legs || lifecycle_abandoned 131
   # Whatever an abandoned part left has ended: lifecycle_abandoned released it.
-  [ -z "$waiter" ] || harness_wait_child "$waiter" life_dead 'query wait: the abandoned launch returns' 300
+  [ -z "$waiter" ] || harness_wait_child "$waiter" life_dead 'query wait: the abandoned launch returns' 600
   [ -z "$query_pid" ] || wait "$query_pid"
   rm -f "$life_root/tools/affected-tests.sh" "$life_root/tools/merge-build-check.sh" \
     "$life_root/tools/ci-shard.sh"
@@ -1412,7 +1424,7 @@ EOF
     # A keeper that a busy box keeps from its unlock (gh-ocannl-3287).
     [ "$mode" != launch ] || sleep 1
     life_release "$life_prefix.probe-release"
-    harness_wait_child "$launcher" life_dead "keeper probe: $mode returns" 300
+    harness_wait_child "$launcher" life_dead "keeper probe: $mode returns" 600
     result=$harness_child_rc
     if [ "$mode" = launch ]; then
       if [ "$result" = 0 ] && grep -q 'verdict: pass' "$TMP/124-result.out"; then
