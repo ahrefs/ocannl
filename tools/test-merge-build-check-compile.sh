@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Toolchain resolution, compile-only, usage, and the merge-build config.
 # The config legs match only literal requires-grammar, command, plan, recheck, post-merge,
-# trigger and input rows against Git's tracked paths (with input globs matching whole paths),
+# trigger, input, evidence and evidence-input rows against Git's tracked paths (with input globs
+# matching whole paths) and the test aliases test/*/dune defines,
 # and execute the extracted post-merge line offline against a local bare repository and scripted
 # PR lookup (without running GitHub or ship-pr itself).
 # The post-merge fixture creates directories and regular files at absent paths in private scratch
@@ -341,10 +342,10 @@ fi
 # (gh-ocannl-1382). Each tracked path must match one `input` glob as the merge build reads it: the
 # whole path, `*` crossing `/` (a [[ == ]] pattern does the same). That covers the harness tier's
 # trigger too, since every script the tier could select is a tracked path.
-read_merge_build_config() { # FILE: sets cfg_first, cfg_req_count, cfg_pm_count, cfg_pm_cmd, cfg_globs
+read_merge_build_config() { # FILE: sets cfg_first, cfg_req_count, cfg_pm_count, cfg_pm_cmd, cfg_globs, cfg_ev_runs, cfg_ev_globs
   local raw line
   cfg_first= cfg_req_count=0 cfg_pm_count=0 cfg_pm_cmd=
-  cfg_globs=()
+  cfg_globs=() cfg_ev_runs=() cfg_ev_globs=()
   while IFS= read -r raw || [ -n "$raw" ]; do
     line=${raw%$'\r'}
     while :; do
@@ -363,6 +364,8 @@ read_merge_build_config() { # FILE: sets cfg_first, cfg_req_count, cfg_pm_count,
     [ -n "$cfg_first" ] || cfg_first=$line
     case $line in
       'input '*) cfg_globs+=("${line#input }") ;;
+      'evidence '*) cfg_ev_runs+=("${line#evidence }") ;;
+      'evidence-input '*) cfg_ev_globs+=("${line#evidence-input }") ;;
       requires-grammar | 'requires-grammar '* | $'requires-grammar\t'*)
         cfg_req_count=$((cfg_req_count + 1)) ;;
       post-merge | 'post-merge '* | $'post-merge\t'*)
@@ -392,9 +395,9 @@ if harness_leg 'the merge-build config runs this script, and every tracked path 
       [ "$hit" = 1 ] || { unmatched=$p; break; }
     done < <(git -C "$HERE/.." ls-files -z)
   fi
-  label="the config opens with requires-grammar 5, names command/plan/recheck/post-merge, builds every merge, and its inputs match every tracked path"
-  if [ "$cfg_first" != 'requires-grammar 5' ] || [ "$cfg_req_count" != 1 ]; then
-    report 1 "$label" "expected \`requires-grammar 5\` once as the first non-blank, non-comment line (got first='$cfg_first', count=$cfg_req_count)"
+  label="the config opens with requires-grammar 6, names command/plan/recheck/post-merge, builds every merge, and its inputs match every tracked path"
+  if [ "$cfg_first" != 'requires-grammar 6' ] || [ "$cfg_req_count" != 1 ]; then
+    report 1 "$label" "expected \`requires-grammar 6\` once as the first non-blank, non-comment line (got first='$cfg_first', count=$cfg_req_count)"
   elif [ "$cfg_pm_count" != 1 ] || [ -z "$cfg_pm_cmd" ]; then
     report 1 "$label" "expected exactly one non-empty \`post-merge\` line (got count=$cfg_pm_count)"
   elif ! grep -qxF "command tools/merge-build-check.sh" "$config"; then
@@ -412,6 +415,48 @@ if harness_leg 'the merge-build config runs this script, and every tracked path 
   elif [ -n "$unmatched" ]; then
     report 1 "$label" "$unmatched is tracked, but no input glob (${cfg_globs[*]}) matches it: a clash in it would skip the build"
   else report 0 "$label ($n paths)"; fi
+fi
+
+# DUNE NAME: whether a formatted dune file defines the alias runtest-NAME, by a (test) stanza of that
+# name or a (rule) that carries the alias; an aggregate's or another stanza's mention does not count.
+defines_test_alias() {
+  awk -v name="$2" '
+    /^\(/ { kind = $1 }
+    (kind == "(test" && $0 == " (name " name ")") ||
+      (kind == "(rule" && $0 == " (alias runtest-" name ")") { found = 1 }
+    END { exit !found }' "$1"
+}
+
+if harness_leg "the config's evidence lines name live paths and test aliases #config"; then
+  config=$HERE/../.github/ship-pr-merge-build
+  read_merge_build_config "$config"
+  # A renamed module leaves a glob that owes nothing, and a renamed test a run that cannot be made.
+  # The names' pairing and the grammar are ship-pr's own refusal.
+  label="every evidence-input glob matches a tracked path, and every alias an evidence line names is defined"
+  dead= aliases=0
+  for g in ${cfg_ev_globs[@]+"${cfg_ev_globs[@]}"}; do
+    glob=${g#* } hit=0
+    while IFS= read -r -d '' p; do
+      # shellcheck disable=SC2053 # the glob is a pattern, as fnmatch reads it
+      if [[ $p == $glob ]]; then hit=1; break; fi
+    done < <(git -C "$HERE/.." ls-files -z)
+    [ "$hit" = 1 ] || dead="$dead $glob"
+  done
+  for run in ${cfg_ev_runs[@]+"${cfg_ev_runs[@]}"}; do
+    set -f
+    for word in $run; do
+      case $word in
+        @*/runtest-*)
+          aliases=$((aliases + 1)) dir=${word#@}
+          defines_test_alias "$HERE/../${dir%/*}/dune" "${word##*/runtest-}" || dead="$dead $word" ;;
+      esac
+    done
+    set +f
+  done
+  if [ ${#cfg_ev_globs[@]} = 0 ] || [ "$aliases" = 0 ]; then
+    report 1 "$label" "read ${#cfg_ev_globs[@]} evidence-input glob(s) and $aliases alias(es): nothing was checked"
+  elif [ -n "$dead" ]; then report 1 "$label" "matches or defines nothing:$dead"
+  else report 0 "$label (${#cfg_ev_globs[@]} globs, $aliases aliases)"; fi
 fi
 
 if harness_leg "the config's post-merge line prunes merged and superseded records offline #config"; then
