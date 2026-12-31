@@ -41,15 +41,18 @@ let is_own ~late name =
   | None | Some (Dsl_open _) -> false
   | Some (Before_unit | No_unit | Under_function | Body_binder _) -> true
 
-(* [late] under the [open] of [decl]: with an entry for each name that a DSL's [O] takes back. What
+(* [late] under the [open] of [decl]: with one entry for each name that a DSL's [O] takes back,
+   however often the name is bound, or the list would double with each rebinding and [open]. What
    another module binds is unknown here. *)
 let late_under_open ~late decl =
   match opened_dsl_o decl with
   | None -> late
   | Some (_, o) ->
-      List.filter_map late ~f:(fun (name, _) ->
+      List.map late ~f:fst
+      |> List.dedup_and_sort ~compare:String.compare
+      |> List.filter_map ~f:(fun name ->
           Option.some_if (is_own ~late name && bound_by_dsl_o name) (name, Dsl_open o))
-      @ late
+      |> fun reopened -> reopened @ late
 
 let params_idents params =
   List.concat_map params ~f:(fun param ->

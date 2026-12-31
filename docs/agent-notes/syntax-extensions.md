@@ -166,7 +166,9 @@ files.
   `ocaml_operators`: `|>`, `@@` and `!`, the operators of `Stdlib` whose result has any type and that
   `O` does not bind, which `ppx_dsl_operators` derives from both interfaces. In the arms of a `match`,
   `try` or applied `function`, only a name of the DSL is qualified, or an operator, which would
-  otherwise be called there without a word. Arms used to be left alone, so
+  otherwise be called there without a word. `is_operator_in_ocaml` decides that by OCaml's own printer
+  (`mod` is an operator, `__` is not), pinned against OCaml's lexer in `ppx_dsl_operators`.
+  `is_operator` is another question: it also decides which calls get a label, and `n mod 2` must not. Arms used to be left alone, so
   programs call their own functions there without an escape. For the same reason nothing is qualified
   in an arm under an `open` (`let open M in match k with 0 -> uniform () | ...` calls `M.uniform`) or
   in a function, which may return a tensor.

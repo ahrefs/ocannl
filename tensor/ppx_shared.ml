@@ -577,6 +577,15 @@ let rec pat2expr pat =
 let non_alphanum_regexp = Str.regexp "^[^a-zA-Z0-9]+$"
 let is_operator ident = Str.string_match non_alphanum_regexp ident 0
 
+(* Whether OCaml reads the value name [ident] as an operator, which its printer then parenthesizes:
+   [mod] and [let*] are ones, unlike for [is_operator], and [__] is none. [is_operator] also decides
+   which calls get a label, and [n mod 2] must get none. Pinned against OCaml's lexer and parser by
+   [test/operations/ppx_dsl_operators.ml]. *)
+let is_operator_in_ocaml ident =
+  let loc = Location.none in
+  Ast_builder.Default.pexp_ident ~loc { txt = Lident ident; loc }
+  |> Pprintast.string_of_expression |> String.is_prefix ~prefix:"("
+
 let is_assignment ident =
   String.length ident > 1
   && Char.equal ident.[0] '='
@@ -1767,7 +1776,7 @@ let add_module_qualifier_to_applied_function ?(module_name = "NTDSL")
   let is_dsl_head ~shadows_dsl fn =
     match fn.pexp_desc with
     | Pexp_ident { txt = Lident name; _ } ->
-        (is_operator name || Hashtbl.mem operators name || is_primitive name
+        (is_operator_in_ocaml name || Hashtbl.mem operators name || is_primitive name
        || Hash_set.mem dsl_functions name)
         && not (is_ocaml_operator name || shadows_dsl name)
     | _ -> Option.is_some (generated_dsl_function fn)

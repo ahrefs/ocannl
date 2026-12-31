@@ -5,6 +5,11 @@ TDSL and NTDSL export identical value names: true
 every operator mapping agrees bidirectionally with Make_DSL.O and Make_DSL: true
 ocaml_operators equals Stdlib's operators of any result that Make_DSL.O does not bind: true
 Make_DSL.O binds no operator that an initializer leaves bare: true
+OCaml's operators are operators: true
+its ordinary value names are not: true
+the operators include the words that is_operator misses: true
+the ordinary names include the one that is_operator takes for an operator: true
+binding a name and opening O again adds two entries each time: true
 is_op_primitive equals the shared-primitives / Make_DSL.O intersection: true
 every is_op_primitive name accepts ?label:string list in both TDSL.O and NTDSL.O: true
 every is_op_primitive name accepts ?node_label:Ir.Tnode.Label.t in both TDSL.O and NTDSL.O: true

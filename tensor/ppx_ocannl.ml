@@ -41,6 +41,21 @@ module For_testing = struct
   let ocaml_operators = Ppx_shared.ocaml_operators
   let dsl_function_names = Ppx_shared.dsl_function_names
   let is_operator = Ppx_shared.is_operator
+  let is_operator_in_ocaml = Ppx_shared.is_operator_in_ocaml
+
+  let late_entries_after_reopening ~name ~times =
+    let loc = Location.none in
+    let decl =
+      Ast_builder.Default.(
+        open_infos ~loc ~override:Override
+          ~expr:(pmod_ident ~loc { txt = Ldot (Lident "NTDSL", "O"); loc }))
+    in
+    let reopen late =
+      let pat = Ast_builder.Default.pvar ~loc name in
+      Ppx_op_late.(late_under_open ~late:(late_binder ~late "let" pat) decl)
+    in
+    List.length (Fn.apply_n_times ~n:times reopen [])
+
   let is_primitive_op = Ppx_shared.is_primitive_op
   let op_primitive_names = Ppx_shared.op_primitive_names
   let is_op_primitive = Ppx_shared.is_op_primitive

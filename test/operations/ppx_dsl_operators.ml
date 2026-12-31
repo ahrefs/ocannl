@@ -467,6 +467,35 @@ let () =
         ~over:of_any_result errs;
       p_none "Make_DSL.O binds no operator that an initializer leaves bare" Ppx.ocaml_operators
         ~f:(mem tdsl_o_names));
+  (* In an arm of an initializer an operator is qualified and an ordinary function is not
+     (gh-ocannl-3218). The names: Stdlib's, OCaml's operators that are words, the binding operators,
+     and every one of up to three of these characters. *)
+  Verdict.case "Ppx_shared.is_operator_in_ocaml pinned against OCaml's lexer and parser" (fun () ->
+      let characters = String.to_list "a1_'!~?*+-=<>&|@^#%/$:." |> List.map ~f:String.of_char in
+      let longer names = List.concat_map names ~f:(fun n -> List.map characters ~f:(( ^ ) n)) in
+      let names =
+        [
+          Cmi.stdlib_value_names ();
+          [ "mod"; "land"; "lor"; "lxor"; "lsl"; "lsr"; "asr"; "or" ];
+          [ "let*"; "and*"; "let+"; "modulo"; "my_init"; "_init"; "___" ];
+          characters;
+          longer characters;
+          longer (longer characters);
+        ]
+        |> List.concat
+      in
+      let of_class wanted =
+        List.filter names ~f:(fun name -> Poly.equal (Cmi.value_name_class name) wanted)
+      in
+      p_all "OCaml's operators are operators" (of_class `Operator) ~f:Ppx.is_operator_in_ocaml;
+      p_none "its ordinary value names are not" (of_class `Ordinary) ~f:Ppx.is_operator_in_ocaml;
+      p_all "the operators include the words that is_operator misses" [ "mod"; "asr"; "or" ]
+        ~f:(fun name -> mem (of_class `Operator) name && not (Ppx.is_operator name));
+      p "the ordinary names include the one that is_operator takes for an operator"
+        (mem (of_class `Ordinary) "__" && Ppx.is_operator "__"));
+  Verdict.case "Ppx_op_late.late_under_open keeps one entry a name for each open" (fun () ->
+      p_all "binding a name and opening O again adds two entries each time" [ 1; 2; 5; 12 ]
+        ~f:(fun times -> Ppx.late_entries_after_reopening ~name:"neg" ~times = 2 * times));
   let shared_primitives =
     List.concat_map [ Ppx.binary_ops (); Ppx.unary_ops (); Ppx.ternary_ops () ] ~f:(List.map ~f:fst)
     |> List.dedup_and_sort ~compare:String.compare

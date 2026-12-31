@@ -611,3 +611,37 @@ let unknown_operator_arm k a b = [%op { w = (match k with 0 -> [%oc a <+> b] | _
 
 let%op own_operator_arm ~k ( <+> ) a b () x =
   { w = (match k with 0 -> [%oc a <+> b] | 1 -> [%oc my_init a] | _ -> add a b) } * x
+
+(* What is an operator is OCaml's to say. A word can be one, and an underscore is a letter. *)
+let word_operator_arms k a b =
+  [%op
+    {
+      w =
+        (match k with
+        | 0 -> [%oc a mod b]
+        | 1 -> [%oc a land b]
+        | 2 -> [%oc a lor b]
+        | 3 -> [%oc a lxor b]
+        | 4 -> [%oc a lsl b]
+        | 5 -> [%oc a lsr b]
+        | 6 -> [%oc a asr b]
+        | 7 -> [%oc a or b]
+        | _ -> a mod b);
+    }]
+
+let%op own_word_operator_arm ~k ( mod ) a b () x =
+  { w = (match k with 0 -> [%oc a mod b] | _ -> add a b) } * x
+
+let underscore_function_arms k a =
+  [%op { w = (match k with 0 -> [%oc __ a] | 1 -> [%oc _init a] | _ -> neg a) }]
+
+(* An operator in an argument is no result: it is OCaml's, as anywhere in an escape. *)
+let operator_argument_arms k n =
+  [%op
+    {
+      w =
+        (match k with
+        | 0 -> my_init [%oc n mod 2]
+        | 1 -> [%oc my_init (n mod 2)]
+        | _ -> uniform_at [%oc n mod 2] ());
+    }]
