@@ -608,27 +608,11 @@ let matmul_batch_loops (site : matmul_site) : (Idx.symbol * int) list = site.m_b
    (the [.z] fold's), which is how the other four dimensions could only be learned one wasted
    compile at a time. *)
 
-(* Seeding uses [hardware_limits.max_grid_yz] when advertised, as every GPU backend does (Metal
-   since gh-ocannl-3155). The fallback, for a limits record that leaves it out, is for both
-   dimensions CUDA's cap, at or below the HIP caps seen so far. The [.x] and per-axis work-item
-   limits pass through unchanged, including when absent. *)
-let max_grid_fold_extent = 65535
-
-(* The limits a SEED is judged against: the backend's own, with an unadvertised grid cap saturated
-   to the conservative fallback. The gate deliberately does not do this — there, an unadvertised cap
-   is genuinely no cap. *)
-let seeding_limits (limits : Ir.Device_description.hardware_limits) :
-    Ir.Device_description.hardware_limits =
-  {
-    limits with
-    Ir.Device_description.max_grid_yz =
-      Some (Option.value limits.Ir.Device_description.max_grid_yz ~default:max_grid_fold_extent);
-  }
-
 (* The launch geometry of a nest whose hardware-annotated loops have these extents in NEST order
    (outermost first): the slot rule's one owner, [Sched.launch_geometry_of_nests] (shared with the
    default annotators' lane plans, gh-ocannl-1133), for a single nest. A fold whose product
-   overflows predicts the largest [.z] extent there is, which every capped device refuses. *)
+   overflows predicts the largest [.z] extent there is, which every capped device refuses; where no
+   cap is stated, the gate refuses it by its own overflow check. *)
 let predicted_launch_geometry ~(grid : int list) ~(block : int list) : Sched.launch_geometry =
   match Sched.launch_geometry_of_nests [ (grid, block) ] with
   | Some geometry -> geometry
@@ -642,12 +626,13 @@ let predicted_launch_geometry ~(grid : int list) ~(block : int list) : Sched.lau
 
 (* Why a device refuses this predicted geometry, phrased as the seed's refutation witness: the same
    sentence [Schedule.check_hardware_limits_classified] would put in its decline, so a refutation
-   log and a decline log read alike. *)
+   log and a decline log read alike. The limits go to the predicate as the backend states them: a
+   default filled in here for an absent one would withhold seeds the gate accepts
+   (gh-ocannl-3203). *)
 let launch_geometry_refutation ~(limits : Ir.Device_description.hardware_limits)
     (geom : Sched.launch_geometry) : string option =
-  Option.map
-    (Sched.launch_geometry_excess ~limits:(seeding_limits limits) geom)
-    ~f:(fun x -> "the candidate " ^ x.Sched.lx_phrase)
+  Option.map (Sched.launch_geometry_excess ~limits geom) ~f:(fun x ->
+      "the candidate " ^ x.Sched.lx_phrase)
 
 (* Whether the [sk_batch_grid] twins are worth a decision level for this site: there are batch loops
    to spread, and their product is more than one block. A STRUCTURAL question only — whether the

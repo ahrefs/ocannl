@@ -75,7 +75,9 @@ conv control: the grid.y refusal claim fails on every seed refused on grid.z ins
 conv control: the grid.z refusal claim fails on a grid.z refusal at another extent: true
 conv seeding: the 65535 cap omits every blocked seed it refuses on grid.z: true
 conv seeding: the 65535 cap omits every unblocked seed it refuses on grid.y: true
-Metal seeds: at every site no wider than 65535 the stated limit leaves the list as it was: true
-Metal seeds: a 65536 batch has none while the limit is unstated: true
-Metal seeds: with the limit stated, it gets the seeds of a device capped at a million: true
+grid cap seeds: at every site no wider than 65535 a cap of 65535, Metal's and none give one list: true
+grid cap seeds: a 65536 batch has none under a cap of 65535: true
+grid cap seeds: with Metal's cap, it gets the seeds of a device capped at a million: true
+grid cap seeds: with no cap stated, it gets the same seeds: true
+grid cap seeds: with no cap stated, the gate accepts each of them: true
 the Metal record states 2^32 groups as the limit of each grid axis: true

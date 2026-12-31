@@ -292,16 +292,17 @@ let () =
     && tdims.LL.grid.(2) = bb * hh);
 
   (* The gate's verdict on this seed's schedule: the typed resource and the sentence it reports. *)
-  let gate q ~limits =
+  let gate_verdict applied ~limits =
     match
       Sched.check_hardware_limits_classified ~capabilities:Ir.Backend_intf.no_codegen_capabilities
-        ~name:"lpp" ~limits (applied q)
+        ~name:"lpp" ~limits applied
     with
     | () -> None
     | exception SO.Cause_at (_, SO.Resource_exceeded { resource; detail; _ }) ->
         Some (resource, detail)
     | exception exn -> Some (SO.Workgroup_threads, "unexpected: " ^ Exn.to_string exn)
   in
+  let gate q ~limits = gate_verdict (applied q) ~limits in
   (* Every witness the family tree refuses a candidate with, under these limits. *)
   let refutation_witnesses limits =
     match Autotune.matmul_sketch_tree ~is_gpu:true ~is_cpu:false ~limits opt with
@@ -644,11 +645,13 @@ let () =
        device_cap)
     ~over:unblocked (leaked unblocked);
 
-  (* === Metal's menu once its record states the documented limit (gh-ocannl-3155) ===
+  (* === An absent grid cap, and Metal's (gh-ocannl-3203, gh-ocannl-3155) ===
 
-     Metal used to leave [max_grid_x] and [max_grid_yz] out, and seeding read the missing [.y]/[.z]
-     cap as CUDA's 65535. Stating the 2^32 groups a [uint3] position can index must add the seeds
-     whose [.y] or [.z] grid extent is over 65535 and change nothing else, order included. *)
+     Seeding used to read an absent [.y]/[.z] cap as CUDA's 65535 while the gate read it as no cap,
+     which withheld Metal's wide seeds until its record stated the 2^32 groups a [uint3] position
+     can index. Neither that limit nor an absent one may withhold a seed the gate accepts, and
+     against CUDA's cap they add only the seeds whose [.y] or [.z] grid extent is over it: at the
+     sites that have none the list is the same, order included. *)
   let unstated = mma_limits in
   let stated =
     {
@@ -666,15 +669,22 @@ let () =
   let at_cap_opt =
     capture_conv_segment "lpp_conv_atcap" (make_large_conv2 ~batch:device_cap "lpp_ca")
   in
-  p_all "Metal seeds: at every site no wider than 65535 the stated limit leaves the list as it was"
-    [ opt; popt; conv_opt; biased_opt; at_cap_opt ] ~f:(fun o ->
-      let before = all_seeds unstated o in
-      (not (List.is_empty before)) && equal_seeds before (all_seeds stated o));
-  let stated_large = all_seeds stated large_opt in
-  p_empty "Metal seeds: a 65536 batch has none while the limit is unstated" ~over:stated_large
-    (all_seeds unstated large_opt);
-  p "Metal seeds: with the limit stated, it gets the seeds of a device capped at a million"
-    (equal_seeds stated_large (List.map permissive ~f:Autotune.sexp_of_sketch_params));
+  p_all
+    "grid cap seeds: at every site no wider than 65535 a cap of 65535, Metal's and none give one \
+     list" [ opt; popt; conv_opt; biased_opt; at_cap_opt ] ~f:(fun o ->
+      let capped = all_seeds capped_limits o in
+      (not (List.is_empty capped))
+      && equal_seeds capped (all_seeds stated o)
+      && equal_seeds capped (all_seeds unstated o));
+  let million = List.map permissive ~f:Autotune.sexp_of_sketch_params in
+  p_empty "grid cap seeds: a 65536 batch has none under a cap of 65535" ~over:million
+    (all_seeds capped_limits large_opt);
+  p "grid cap seeds: with Metal's cap, it gets the seeds of a device capped at a million"
+    (equal_seeds million (all_seeds stated large_opt));
+  p "grid cap seeds: with no cap stated, it gets the same seeds"
+    (equal_seeds million (all_seeds unstated large_opt));
+  p_all "grid cap seeds: with no cap stated, the gate accepts each of them" permissive ~f:(fun q ->
+      Option.is_none (gate_verdict (apply_conv large_opt q) ~limits:unstated));
   in_leg
     ~leg:(Verdict.leg ~when_:(String.equal backend "metal") ~on:backend ())
     "the Metal record states 2^32 groups as the limit of each grid axis"

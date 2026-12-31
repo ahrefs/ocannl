@@ -131,8 +131,7 @@ type sketch_params = {
           peaked near 128 blocks and regressed by 1024): the tuner, not a heuristic, decides whether
           the extra parallelism beats the occupancy it costs. Refuted at the leaf, like every other
           launch dimension, when the batch extents' product exceeds the backend's [.z] limit
-          ([Schedule.launch_geometry_excess] over [hardware_limits.max_grid_yz], with
-          [max_grid_fold_extent] standing in where the backend advertises none) — the same reading
+          ([Schedule.launch_geometry_excess] over [hardware_limits.max_grid_yz]) — the same reading
           [Schedule.check_hardware_limits_classified] enforces pre-driver for schedules that do not
           come from these seeds. *)
   sk_batch_inner : bool;

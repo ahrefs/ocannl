@@ -560,9 +560,10 @@ type hardware_limits = {
           a caller does about an excess differs per dimension, and that distinction lives in the
           typed cause instead ([Schedule_outcome.Grid_y_extent] vs. [Grid_z_extent]). Metal's is in
           {!Device_description.metal_grid_limits}, the same as on [.x]. [None] when the backend
-          imposes no such limit (the C backends). Both dimensions are checked pre-driver by
-          [Schedule.check_hardware_limits_classified]; the autotune batch-grid twins also consult
-          the [.z] reading at seeding so an over-cap candidate is never proposed. *)
+          imposes no such limit (the C backends), which the seeding reads as the gate does. Both
+          dimensions are checked pre-driver by [Schedule.check_hardware_limits_classified]; the
+          autotune batch-grid twins also consult the [.z] reading at seeding so an over-cap
+          candidate is never proposed. *)
   mma : mma_capability option;
       (** Tile-MMA units ([simdgroup_matrix] / tensor cores); [None] when the backend has none wired
           — [Tile_mma] statements then render their scalar fallback. *)
