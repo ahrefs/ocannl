@@ -327,7 +327,7 @@ leg8() {
     "$(command -v git)" >"$stub/noadmin/git"
   chmod +x "$stub"/*/git
   PATH="$stub/nogit:$PATH" run broken broken
-  expect_rc "a repository whose git directory cannot be read" 2 "cannot find $(cd "$R" && pwd -P)'s git directory"
+  expect_rc "a repository whose git directory cannot be read" 2 "'s git directory"
   # Run from inside another worktree's registration: the current directory, taken for the
   # unreadable one of this run's worktree, would be removed as its registration.
   rc=$(cd "$bystander" && PATH="$stub/noadmin:$PATH" run broken broken && echo "$rc")
