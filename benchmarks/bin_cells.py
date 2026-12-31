@@ -96,7 +96,8 @@ environments, stated files by content, the host, the runtime controls, the toolc
 kernel compilers, the cell cap, a key this reader does not know. `POOL_FREE` lists what may differ,
 and why. An executable is compared as the file each arm ran, whichever option named it. An arm that resolved a library setting differently in two runs is refused too, and so is
 one run given twice. A refusal names what differs and exits 2. A run with cells missing is pooled as
-a fault, but one interrupted on a C backend is refused: it had not yet recorded its kernel compiler.
+a fault. On a C backend an arm's kernel compiler is recorded after the arm's first clean cell
+(gh-ocannl-3277), so a run cut off before every arm had one is refused.
 Boundary: what no manifest records
 is not compared -- the driver version, the device's state, the values of the other environment
 variables, the content of a file named only in an argument.
@@ -662,6 +663,9 @@ def pool_runs(runs):
         for arm in manifest["arms"]:
             if digest(manifest, arm) is None:
                 raise ValueError(f"{run_dir} records no sha256 for arm {arm['label']}")
+            # Checked per run: two runs cut off before the same arm's first cell agree on its absence.
+            if "kernel_compilers" in required and arm["label"] not in manifest["kernel_compilers"]:
+                raise ValueError(f"{run_dir} does not record arm {arm['label']}'s kernel compiler")
             if "error" in manifest.get("kernel_compilers", {}).get(arm["label"], {}):
                 raise ValueError(f"{run_dir} does not know arm {arm['label']}'s kernel compiler")
         mine, base = compared(manifest), compared(first)
@@ -769,6 +773,14 @@ def report_main(argv):
     return cells.exit_status(records, problems)
 
 
+def write_manifest(out, manifest):
+    """Write `out/manifest.json`, whole or not at all: a run cut off here keeps the one it had. `out`
+    is the run's own directory, so the name is absent or a regular file this run wrote."""
+    staged = out / "manifest.json.tmp"
+    staged.write_text(json.dumps(manifest, indent=1) + "\n")
+    os.replace(staged, out / "manifest.json")
+
+
 def main(argv=None, arm_commits=None, *, validate_cell=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["report"]:
@@ -846,21 +858,36 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
         "cell_timeout_s": args.cell_timeout, "orders": orders,
     }
     out.mkdir(parents=True, exist_ok=True)
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    write_manifest(out, manifest)
+
+    compilers = {}
+
+    def fingerprint(some_arms, some_records):
+        compilers.update(cells.kernel_compilers(some_arms, some_records, env, out))
+        manifest["kernel_compilers"] = {a["label"]: compilers[a["label"]] for a in arms
+                                        if a["label"] in compilers}
+
+    def after_cell(rec):
+        # Not left to the end of the run: a run cut off later is pooled only if it names them. From
+        # a clean cell: one that failed may have stopped before it read which compiler it was given.
+        if args.backend in cells.C_BACKENDS and rec["ok"] and rec["arm"] not in compilers:
+            fingerprint([a for a in arms if a["label"] == rec["arm"]], [rec])
+            write_manifest(out, manifest)
 
     try:
         records = cells.run_cells(arms=arms, orders=orders, out=out, env=env,
                                   backend=args.backend, common=common, common_env=common_env,
                                   timeout=args.cell_timeout, reader=reader, driver=DRIVER,
-                                  validate_cell=validate_cell, deadline=deadline)
+                                  validate_cell=validate_cell, deadline=deadline,
+                                  after_cell=after_cell)
     except cell_group.CleanupFailed as e:
         print(log_line(display_value(str(e))), file=sys.stderr, flush=True)
         return cells.SURVIVOR_EXIT
     if not records:
         sys.exit(f"{DRIVER}: --budget {args.budget:g} s was used up before the first pair of rounds; "
                  "no cell was run")
-    if args.backend in cells.C_BACKENDS:
-        manifest["kernel_compilers"] = cells.kernel_compilers(arms, records, env, out)
+    if args.backend in cells.C_BACKENDS:  # the arms none of whose cells was clean
+        fingerprint([a for a in arms if a["label"] not in compilers], records)
     if deadline is not None:
         # The manifest states the rounds that were run, as its readers take it to. Until here it
         # states the most there can be, so an interrupted run still reads as incomplete.
@@ -868,7 +895,7 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
         manifest["rounds"] = len(manifest["orders"])
         manifest["budget"] = {"seconds": args.budget, "max_rounds": args.rounds,
                               "elapsed_s": round(time.monotonic() - began, 3)}
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    write_manifest(out, manifest)
     problems = cells.run_problems(manifest, records)
     report = render_report(manifest, records, problems,
                            extra=parity_lines(manifest, [(out, records)])

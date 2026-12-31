@@ -14,12 +14,14 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import types
+import unittest.mock
 
 driver_path, probe, design_golden = (Path(a).resolve() for a in sys.argv[1:4])
 sys.path.insert(0, str(driver_path.parent))  # the driver's own imports live beside it
@@ -28,11 +30,16 @@ bc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bc)
 
 
+failed_claims = []
+
+
 def claim(label, holds):
-    # Printed AND enforced: python -O must not erase a verdict while leaving a passing line.
+    # Printed AND enforced (at the end of this file, so that every failed claim is named): python -O
+    # must not erase a verdict while leaving a passing line.
     print(f"{label}: {str(bool(holds)).lower()}")
     if not holds:
-        raise SystemExit("FAIL: " + label)
+        failed_claims.append(label)
+        print("FAIL: " + label, file=sys.stderr, flush=True)
 
 
 def refused(f, exc=ValueError):
@@ -259,6 +266,10 @@ with tempfile.TemporaryDirectory() as scratch:
           set(manifest["kernel_compilers"]) == {"slow", "fast"}
           and all(len(c.get("sha256", "")) == 64 and os.path.isfile(c["resolved"])
                   for c in manifest["kernel_compilers"].values()))
+    with unittest.mock.patch.object(bc.cells, "sha256", side_effect=PermissionError(13, "denied")) as read:
+        unreadable = bc.cells.kernel_compiler(shlex.quote(str(probe)), env, scratch / "unused")
+    claim("a kernel compiler that cannot be read is recorded as unknown",
+          read.call_count == 1 and unreadable.get("error", "").endswith("cannot be read: denied"))
     claim("no cell resolved a setting from the environment or a config file",
           all(e["source"] in ("commandline", "default")
               for r in records for e in r["config"].values()))
@@ -310,9 +321,10 @@ with tempfile.TemporaryDirectory() as scratch:
         raise SystemExit("an unknown arm started a run")
 
     # --- A time budget (gh-ocannl-3185), on a clock only the cells move. ----------------------------
-    def budgeted(out, cost, *argv, stop_at=None, finish=0):
+    def budgeted(out, cost, *argv, stop_at=None, finish=0, partial=False):
         """`main` in this process over real cells, where cell `i` takes `cost(i)` seconds and each
-        arm's compiler lookup after the cells `finish`."""
+        arm's compiler lookup `finish`. A `partial` run's first cell times out before it reads the
+        compiler setting."""
         clock, ran = [1000.0], []
         run_in_group = bc.cells.run_in_group
 
@@ -323,6 +335,14 @@ with tempfile.TemporaryDirectory() as scratch:
             if len(ran) == stop_at:
                 raise KeyboardInterrupt
             status = run_in_group(cmd, *rest)
+            if partial and not ran:
+                stderr = Path(rest[-1].name)
+                lines = stderr.read_text().splitlines(keepends=True)
+                kept = [l for l in lines if '"cc_backend_compiler_command"' not in l]
+                if len(kept) != len(lines) - 1:
+                    raise SystemExit("FAIL: the probe did not record its compiler setting once")
+                stderr.write_text("".join(kept))
+                status = "timeout"
             clock[0] += cost(len(ran))
             ran.append(cmd)
             return status
@@ -387,8 +407,12 @@ with tempfile.TemporaryDirectory() as scratch:
           and "is incomplete: 6 of 6 planned" in report_dirs("budget_late").stdout)
     status, text, ran = budgeted("budget_finish", lambda _: 5, "--rounds", "2", "--budget", "100",
                                  finish=30)
-    claim("the time a run took includes the compiler lookup after its cells",
+    claim("the time a run took includes its compiler lookups",
           status == 0 and "the run took 80.0 s" in text)
+    status, text, ran = budgeted("budget_lookup", lambda _: 5, "--rounds", "40", "--budget", "100",
+                                 finish=30)
+    claim("the first pair's compiler lookups are no part of the forecast of the next",
+          status == 0 and ran == 8 and "the run took 100.0 s" in text)
     claim("a budget that is no positive time is refused",
           all(drive("budget_bad", f"--budget={b}").returncode != 0
               and not (scratch / "budget_bad").exists() for b in ("0", "-5", "nan", "inf")))
@@ -552,9 +576,40 @@ with tempfile.TemporaryDirectory() as scratch:
           partial.returncode == 1
           and "is incomplete: 1 of 4 planned cells have no record" in partial.stdout)
 
-    interrupted = report_dirs("budget", "budget_cut")
-    claim("not pooled: a run interrupted before it recorded its kernel compiler",
-          interrupted.returncode == 2 and "does not record kernel_compilers" in interrupted.stderr)
+    # --- Pooling a run that was cut off on a C backend (gh-ocannl-3277). ---------------------------
+    for backend in ("cc", "multidev_cc"):
+        def on_backend(out, stop_at=None):
+            return budgeted(f"{backend}_{out}", lambda _: 5, "--rounds", "4", "--backend", backend,
+                            stop_at=stop_at)[0]
+        ended = on_backend("whole"), on_backend("cut", 4)
+        whole, cut = f"{backend}_whole", f"{backend}_cut"
+        pools = [report_dirs(*dirs) for dirs in ((whole, cut), (cut, whole))]
+        claim(f"a run on {backend} cut off after a pair of rounds is pooled, as a fault",
+              ended == (0, "interrupted")
+              and all(p.returncode == 1 and "2 arm(s) x 8 rounds" in p.stdout
+                      and "| probe | fast | 6 | 0.500 |" in p.stdout
+                      and "is incomplete: 4 of 8 planned cells have no record" in p.stdout
+                      for p in pools))
+    # The probe stands in for a stated compiler: any file but the default one.
+    stated_compiler = ("--rounds", "4", "--",
+                       f"--ocannl_cc_backend_compiler_command={shlex.quote(str(probe))}")
+    budgeted("compiler_whole", lambda _: 5, *stated_compiler)
+    budgeted("compiler_partial", lambda _: 5, *stated_compiler, stop_at=6, partial=True)
+    pool = report_dirs("compiler_whole", "compiler_partial")
+    claim("a first cell that stopped before it read its compiler setting does not settle the arm's",
+          json.loads((scratch / "compiler_partial/manifest.json").read_text())
+          .get("kernel_compilers", {}).get("slow", {}).get("resolved") == os.path.realpath(probe)
+          and pool.returncode == 1 and "timed out" in pool.stdout)
+    # Two arms: the first cell is one arm's, so the other's compiler is not known yet.
+    for n in (0, 1):
+        for twin_run in ("", "_twin"):
+            budgeted(f"cut_{n}{twin_run}", lambda _: 5, "--rounds", "4", stop_at=n)
+    for n, said in ((0, "does not record kernel_compilers"),
+                    (1, "does not record arm fast's kernel compiler")):
+        claim(f"not pooled: a run cut off after {n} of its two arms' first cells",
+              all(p.returncode == 2 and said in p.stderr
+                  for p in (report_dirs("cc_whole", f"cut_{n}"),
+                            report_dirs(f"cut_{n}", f"cut_{n}_twin"))))
 
     bad = drive("bad", "--rounds", "2", "--arm", "ok=0.001", "--arm", "fails=fail",
                 "--arm", "nonfinite=nonfinite")
@@ -672,3 +727,6 @@ with tempfile.TemporaryDirectory() as scratch:
     claim("a malformed arm is refused", drive("malformed", "--arm", "no label").returncode != 0)
     claim("an odd round count is refused before any cell runs",
           drive("odd", "--rounds", "3").returncode != 0 and not (scratch / "odd").exists())
+
+if failed_claims:
+    raise SystemExit(f"FAIL: {len(failed_claims)} claim(s) failed")

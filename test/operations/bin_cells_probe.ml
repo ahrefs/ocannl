@@ -20,10 +20,13 @@ open Base
 let () =
   let args = Bench_args.create "bin_cells_probe" in
   let mode = Bench_args.string args 0 ~default:"0.001" in
-  (* What a bench consults: an unpinnable search gate, a mode setting, the backend. *)
+  (* What a bench consults: an unpinnable search gate, a mode setting, the backend, the compiler. *)
   let _pruning : bool = Utils.registered_flag ~arg_name:"autotune_bound_pruning" in
   let _timing : string = Ir.Schedule_cache.objective_tag () in
   let _backend : string = Utils.get_global_arg ~arg_name:"backend" ~default:"" in
+  let _compiler : string =
+    Utils.get_global_arg ~arg_name:"cc_backend_compiler_command" ~default:""
+  in
   match mode with
   | "fail" -> Stdlib.exit 1
   | "silent" -> ()

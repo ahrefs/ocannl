@@ -34,6 +34,7 @@ the planted variables are cleared, by name: true
 a device runtime control passes through and is recorded with its value: true
 toolchain variables are recorded by value, every other variable by name only: true
 each arm's kernel compiler is resolved from ocamlc -config and fingerprinted: true
+a kernel compiler that cannot be read is recorded as unknown: true
 no cell resolved a setting from the environment or a config file: true
 the planted settings resolved to their defaults: true
 each cell kept its streams in a directory of its own under the output directory: true
@@ -103,7 +104,8 @@ the first pair is run whole, and an overrun is stated: true
 --rounds is the most a budget runs: true
 a budgeted run that was interrupted reads as incomplete, not as stopped by its budget: true
 a budget used up before the first pair runs no cell, says so, and reads as incomplete: true
-the time a run took includes the compiler lookup after its cells: true
+the time a run took includes its compiler lookups: true
+the first pair's compiler lookups are no part of the forecast of the next: true
 a budget that is no positive time is refused: true
 a second run of the same arms is clean: true
 two runs of the same binaries and settings are pooled: true
@@ -158,7 +160,11 @@ not pooled: an arm that resolved a setting differently: true
 not pooled: one run given twice, or with its copy: true
 two runs whose cells read alike are told apart by when they started: true
 an incomplete run among the pooled ones is a fault of the pooled report: true
-not pooled: a run interrupted before it recorded its kernel compiler: true
+a run on cc cut off after a pair of rounds is pooled, as a fault: true
+a run on multidev_cc cut off after a pair of rounds is pooled, as a fault: true
+a first cell that stopped before it read its compiler setting does not settle the arm's: true
+not pooled: a run cut off after 0 of its two arms' first cells: true
+not pooled: a run cut off after 1 of its two arms' first cells: true
 a failing cell fails the run: true
 ## Verdict
 
