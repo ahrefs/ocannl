@@ -26,28 +26,14 @@ module Idx = Ir.Indexing
 module Ops = Ir.Ops
 module Tn = Ir.Tnode
 open Verdict.Claims
+open Initializing_ops
 
 let () = Stdio.eprintf "backend: %s\n" (Context.backend_name (Context.auto ()))
 let n = 4
 
 (* Less than [n]: what a statement leaves past a bound extent is unspecified. *)
 let extent_value = 3
-
-let initializing_ops =
-  List.filter Ops.all_of_binop ~f:(fun op ->
-      match Ops.assign_op_cd_syntax ~initialize_neutral:true op with
-      | syntax -> not (String.equal syntax (Ops.assign_op_cd_syntax ~initialize_neutral:false op))
-      | exception Invalid_argument _ -> false)
-
-let spelled = Ops.assign_op_cd_syntax ~initialize_neutral:true
-
-let neutral op =
-  match Ops.neutral_elem_at Ops.single op with
-  | Either.First c -> c
-  | Second bits -> Int64.to_float bits
-
-let show a = String.concat_array ~sep:" " (Array.map a ~f:(Printf.sprintf "%.4f"))
-let same got want = Array.equal Float.equal got want
+let neutral = neutral Ops.single
 
 (* [~open_axis] leaves the output axis to the statement, which gives it its symbolic extent. *)
 let node ?(b = []) ?(open_axis = false) label o =
@@ -352,6 +338,16 @@ let single ~name ?bindings ?bind ~seed ~read ~want comp =
 let others () =
   let xs = [| 2.; 3.; 5.; 7. |] in
   let zeros = Array.create ~len:n 0. in
+  (* One clear, not one per step: both steps read a count below the thresholds, whichever comes
+     first, and add one to it. *)
+  let x = node "x" [ n ] and w = node "w" [ 2; n ] in
+  single ~name:"two_contributions_after_one_clear"
+    ~seed:
+      [
+        (tn x, Array.create ~len:n 9.); (tn w, Array.init (2 * n) ~f:(fun i -> 2. +. Float.of_int i));
+      ]
+    ~read:x ~want:(Array.create ~len:n 2.)
+    [%cd x =:+ lt (x, w) ~logic:"i; ji => i"];
   let square = node "m" [ 2; 2 ] in
   single ~name:"a_transposed_target"
     ~seed:[ (tn square, xs) ]
@@ -377,8 +373,10 @@ let others () =
       ~read:par ~want
       (Asgns.sequence [ prepare; code par va ])
   in
+  (* A maximum, as a sum would depend on whether the target's own row is read before the other row
+     lands in it. *)
   through_view "a_view_reads_its_parent" (Array.append other other) (fun par va ->
-      [%cd va =:+ id par ~logic:"b | i => i"]);
+      [%cd va =:@^ id par ~logic:"b | i => i"]);
   through_view "a_parent_reads_its_view" (Array.append zeros zeros) (fun par va ->
       [%cd par =:+ id va ~logic:"i => b | i"]);
   (* A definition whose code reads its own result: a fresh buffer holds nothing to read. *)
@@ -423,5 +421,6 @@ let () =
   let covered =
     List.map cases ~f:(fun case -> accum_of (case.reduced (node "x" [ n ]) (node "w" [ 1; n ])))
   in
-  p_empty "every initializing operator of %cd has a case" ~over:initializing_ops
-    (List.filter initializing_ops ~f:(fun op -> not (List.mem covered op ~equal:Ops.equal_binop)))
+  p_empty "every initializing operator of %cd has a case" ~over:Initializing_ops.all
+    (List.filter Initializing_ops.all ~f:(fun op ->
+         not (List.mem covered op ~equal:Ops.equal_binop)))

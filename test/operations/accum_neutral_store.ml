@@ -14,7 +14,7 @@
 
    Operands are dyadic, so results are exact, but for the exponentials, whose truncations are. Not
    covered: a NaN operand of a maximum and the sign of a zero, which [Ops.neutral_is_identity]
-   leaves open, and an operand that is the target itself (gh-ocannl-3244). *)
+   leaves open, and an operand that is the target itself ([accum_self_read]). *)
 
 open Base
 open Ocannl.Operation.DSL_modules
@@ -22,29 +22,16 @@ module Asgns = Ir.Assignments
 module Ops = Ir.Ops
 module Tn = Ir.Tnode
 open Verdict.Claims
+open Initializing_ops
 
 let () = Stdio.eprintf "backend: %s\n" (Context.backend_name (Context.auto ()))
 let n = 4
-
-let initializing_ops =
-  List.filter Ops.all_of_binop ~f:(fun op ->
-      match Ops.assign_op_cd_syntax ~initialize_neutral:true op with
-      | syntax -> not (String.equal syntax (Ops.assign_op_cd_syntax ~initialize_neutral:false op))
-      | exception Invalid_argument _ -> false)
-
-let spelled = Ops.assign_op_cd_syntax ~initialize_neutral:true
-
-let neutral prec op =
-  match Ops.neutral_elem_at prec op with Either.First c -> c | Second bits -> Int64.to_float bits
 
 (* Every step lands in the target's slot, which truncates at an integer precision. *)
 let documented ~prec accum contributions =
   List.fold contributions ~init:(neutral prec accum) ~f:(fun acc e ->
       let v = Ops.interpret_binop accum acc e in
       if Ops.is_integer prec then Float.round_towards_zero v +. 0. else v)
-
-(* Four decimals hold every value here exactly. *)
-let show a = String.concat_array ~sep:" " (Array.map a ~f:(Printf.sprintf "%.4f"))
 
 let node ~prec label dims =
   let t = NTDSL.term ~label:[ label ] ~batch_dims:[] ~input_dims:[] ~output_dims:dims () in
@@ -72,8 +59,6 @@ let execute ~name ~operand ~targets comp =
   let ctx, routine = Context.compile ~name ~requests ctx comp Ir.Indexing.Empty in
   let ctx = Context.run ctx routine in
   List.map targets ~f:(Context.get_values ctx)
-
-let same got want = Array.equal Float.equal got want
 
 type case = {
   code : Tensor.t -> Tensor.t -> Asgns.comp;  (** the statement, given the target and operand *)
@@ -188,7 +173,8 @@ let check_statement prec =
   let kept accum e = Float.equal (documented ~prec accum [ e ]) e in
   let name = Ops.prec_string prec in
   let allowed, refused =
-    List.partition_tf initializing_ops ~f:(Ops.neutral_is_identity prec ~operand:(Unop Identity))
+    List.partition_tf Initializing_ops.all
+      ~f:(Ops.neutral_is_identity prec ~operand:(Unop Identity))
   in
   let spell ops = String.concat ~sep:" " (List.map ops ~f:spelled) in
   Stdio.printf "%s: stores any operand: %s\n%s: accumulates: %s\n" name (spell allowed) name
@@ -208,8 +194,9 @@ let () =
   let covered =
     List.map cases ~f:(fun { code; rows; _ } -> reduction ~prec:Ops.single ~rows code)
   in
-  p_empty "every initializing operator of %cd has a case" ~over:initializing_ops
-    (List.filter initializing_ops ~f:(fun op -> not (List.mem covered op ~equal:Ops.equal_binop)));
+  p_empty "every initializing operator of %cd has a case" ~over:Initializing_ops.all
+    (List.filter Initializing_ops.all ~f:(fun op ->
+         not (List.mem covered op ~equal:Ops.equal_binop)));
   List.iter cases ~f:(fun { code; int_rows; _ } ->
       Option.iter int_rows ~f:(fun rows ->
           ignore (reduction ~prec:Ops.int32 ~rows code : Ops.binop)));
@@ -244,4 +231,4 @@ let () =
            ~rows:(zeroed, [| 0.; 0.; 1.; 8. |])
            code
           : Ops.binop));
-  List.iter initializing_ops ~f:scatter
+  List.iter Initializing_ops.all ~f:scatter

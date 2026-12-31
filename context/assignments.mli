@@ -271,7 +271,7 @@ val accumulates_from_zero : comp -> Set.M(Tnode).t
     lost it. Neither is a node something reads before accumulating into it, or that its own
     right-hand side reads. *)
 
-val forward_recomputed : comp -> Set.M(Tnode).t
+val forward_recomputed : ?placements:Tnode.Placements.open_ -> comp -> Set.M(Tnode).t
 (** The nodes [comp] re-establishes without using the value they had (gh-ocannl-1998): a node it
     writes whose resulting value is not built from its incoming value, directly or through the nodes
     it wrote on the way. Forward code that recomputes a node, or fetches one, is what this tells
@@ -281,6 +281,10 @@ val forward_recomputed : comp -> Set.M(Tnode).t
     word: an operand {!Ir.Ops.val-binop_conditionality} leaves unevaluated is no use of a value, and
     assignments are not simplified, so [s =: s *. 0] does use [s]. Every write counts as covering
     its node, as whether a projection does cannot be asked before shapes settle.
+
+    An initializing accumulation clears its target first, so an operand that is the target is no use
+    of its value. With [placements], where slice views are resolved, neither is a view of rows the
+    clear covers; without them (the default) such a view counts as a use.
 
     A [Slice] counts exactly when its parent does, the view being taken as an alias of it; whether
     it is one is {!forward_fetched}'s question, for a caller with settled shapes.
@@ -297,7 +301,7 @@ val sequence : comp list -> comp
     fragment, when two members own the same fragment (gh-ocannl-1746): [owned] is a set, so the copy
     would otherwise run twice unseen -- for a backprop fragment, a double-counted gradient. *)
 
-val persists_undone : comp -> Set.M(Tnode).t
+val persists_undone : ?placements:Tnode.Placements.open_ -> comp -> Set.M(Tnode).t
 (** The nodes in [comp]'s {!field-persists} that [comp] itself re-establishes without reading them
     ({!forward_recomputed}, a view counting as its parent): every run of [comp] undoes the previous
     run's persisting write, or this run's own, whichever order its code takes. [Context.compile]

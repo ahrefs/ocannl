@@ -4,7 +4,7 @@ classified: =+ builds on the old value: true
 classified: =: reading itself builds on the old value: true
 classified: =:+ reading itself recomputes: it clears itself first: true
 classified: =:+ of a view reading the parent may use the parent's other rows: true
-classified: =:+ of a parent reading its view recomputes: it clears the view too: true
+classified: =:+ of a parent reading its slice, not known to be a view, may use the old value: true
 classified: a clearing scatter of its own source recomputes: true
 classified: a fetch recomputes: true
 classified: a read after the write uses the new value: true
@@ -67,6 +67,19 @@ a marked hand-written step on a computed node: refused at compile: true
 a marked hand-written step on a computed node: the refusal names hm: true
 a marked hand-written step on a computed node: the refusal names gh-ocannl-2027: true
 a marked hand-written step on a computed node: the refusal names Operation.init: true
+a cleared view reading a view of its row: the marked step is refused: true
+a cleared view reading a view of its row: the operand is a view exactly when it does not copy: true
+a cleared view reading a view of its row: run 1: true
+a cleared view reading a view of its row: run 2: true
+a cleared view reading a view by another index: the operand is a view exactly when it does not copy: true
+a cleared view reading a view by another index: run 1: true
+a cleared parent reading its view: the marked step is refused: true
+a cleared parent reading its view: the operand is a view exactly when it does not copy: true
+a cleared parent reading its view: run 1: true
+a cleared parent reading its view: run 2: true
+a cleared parent reading its copying slice: the operand is a view exactly when it does not copy: true
+a cleared parent reading its copying slice: run 1: true
+a cleared parent reading its copying slice: run 2: true
 a node the forward accumulates into: accepted: true
 a node the forward accumulates into: run 1: true
 a node the forward accumulates into: run 2: true

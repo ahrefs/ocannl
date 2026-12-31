@@ -77,9 +77,9 @@ let classification () =
   classified "=:+ of a view reading the parent may use the parent's other rows"
     [ slice v s; accum ~initialize_neutral:true v (copy s) ]
     ~recomputed:[];
-  classified "=:+ of a parent reading its view recomputes: it clears the view too"
+  classified "=:+ of a parent reading its slice, not known to be a view, may use the old value"
     [ slice v s; reset_sum s v ]
-    ~recomputed:[ s; v ];
+    ~recomputed:[];
   classified "a clearing scatter of its own source recomputes"
     [
       accum ~initialize_neutral:true s
@@ -321,6 +321,88 @@ let step_before_forward_refused () =
     l
 
 (* ----- 3. Why ----- *)
+
+(* gh-ocannl-3244: an initializing accumulation of [s] or of a view of it, reading another slice of
+   [s], then a step of -0.25 on the target. [s] starts as [[1, 2], [3, 4]] and the slices are at row
+   0, but for [Other_row]'s operand. Where the clear covers the operand, each run gives the same
+   value, so the step is undone, and the marked step is refused. A copying slice keeps what the
+   clear erases, and a view by another index may be of another row: there the step lasts. *)
+type reads = Same_row | Other_row | View_of_target | Copy
+
+let clear_then_step reads =
+  let name =
+    match reads with
+    | Same_row -> "a cleared view reading a view of its row"
+    | Other_row -> "a cleared view reading a view by another index"
+    | View_of_target -> "a cleared parent reading its view"
+    | Copy -> "a cleared parent reading its copying slice"
+  in
+  let i, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
+  let j, bindings = IDX.get_static_symbol ~static_range:2 bindings in
+  let program ~marked =
+    let s = NTDSL.term ~label:[ "cs" ] ~batch_dims:[ 2 ] ~input_dims:[] ~output_dims:[ 2 ] () in
+    Tn.update_prec s.Tensor.value Ir.Ops.single;
+    (* In this order: a statement embeds the forward code nobody has taken yet. *)
+    let target, forward_target =
+      match reads with
+      | Same_row | Other_row ->
+          let va = NTDSL.slice i ~label:[ "cva" ] s () in
+          (va, Train.forward va)
+      | View_of_target | Copy -> (s, Asgns.empty_comp)
+    in
+    let operand = NTDSL.slice (match reads with Other_row -> j | _ -> i) ~label:[ "cvb" ] s () in
+    (match reads with
+    | Copy -> Tn.update_prec operand.Tensor.value Ir.Ops.half
+    | Same_row | Other_row | View_of_target -> ());
+    let forward_operand = Train.forward operand in
+    let clear =
+      match reads with
+      | Same_row | Other_row -> [%cd target =:+ id operand]
+      | View_of_target | Copy -> [%cd target =:+ id operand ~logic:"i => b | i"]
+    in
+    let step = [%cd target =- 0.25] in
+    let step = if marked then Asgns.persisting [ target.Tensor.value ] step else step in
+    let ctx = Context.set_values (Context.auto ()) s.Tensor.value [| 1.; 2.; 3.; 4. |] in
+    let ctx, routine =
+      Context.compile ctx
+        ~requests:[ (s.Tensor.value, Materialize); (s.Tensor.value, Observe) ]
+        (Asgns.sequence [ forward_target; forward_operand; clear; step ])
+        bindings
+    in
+    IDX.find_exn routine.Context.bindings i := 0;
+    IDX.find_exn routine.Context.bindings j := 1;
+    (s, operand, ctx, routine)
+  in
+  let runs ~marked ~expected =
+    let s, operand, ctx, routine = program ~marked in
+    Verdict.p
+      (name ^ ": the operand is a view exactly when it does not copy")
+      (Bool.equal
+         (Option.is_some (Context.slice_alias ctx operand.Tensor.value))
+         (match reads with Copy -> false | _ -> true));
+    ignore
+      (List.foldi expected ~init:ctx ~f:(fun k ctx want ->
+           let ctx = Context.run ctx routine in
+           matches (Printf.sprintf "%s: run %d" name (k + 1)) (values ctx s) want;
+           ctx)
+        : Context.t)
+  in
+  match reads with
+  | Same_row | View_of_target ->
+      (match program ~marked:true with
+      | _ -> Verdict.p (name ^ ": the marked step is refused") false
+      | exception Utils.User_error msg ->
+          Verdict.p
+            (name ^ ": the marked step is refused")
+            (String.is_substring msg ~substring:"gh-ocannl-2027"));
+      let every_run =
+        match reads with
+        | Same_row -> [| -0.25; -0.25; 3.; 4. |]
+        | _ -> [| -0.25; -0.25; -0.25; -0.25 |]
+      in
+      runs ~marked:false ~expected:[ every_run; every_run ]
+  | Other_row -> runs ~marked:true ~expected:[ [| 2.75; 3.75; 3.; 4. |] ]
+  | Copy -> runs ~marked:true ~expected:[ [| 0.75; 1.75; 0.75; 1.75 |]; [| 0.5; 1.5; 0.5; 1.5 |] ]
 
 let bare_step_refused () =
   (* Bare [sgd_one] sees no loss: before gh-ocannl-2027 nothing refused it, and each run recomputed
@@ -842,6 +924,7 @@ let () =
   plain_forward_write_refused ();
   step_before_forward_refused ();
   bare_step_refused ();
+  List.iter [ Same_row; Other_row; View_of_target; Copy ] ~f:clear_then_step;
   accumulating_node ();
   statistics ();
   view_of_persistent_parent ();

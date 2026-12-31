@@ -483,11 +483,25 @@ let accumulates_from_zero (comp : comp) =
 let rec slice_storage parents tn =
   Option.value_map (Map.find parents tn) ~default:tn ~f:(slice_storage parents)
 
+(* The buffer an access through [tn] reaches, and the rows of it that [tn] is a view of. *)
+let resolved_view ~placements tn =
+  Projection_nests.resolve_alias ~placements tn Indexing.Index_vec.empty
+
+(* Whether filling [target] fills every cell of [tn]: [tn] is [target], or a confirmed view of the
+   same rows or of rows within them. A slice that copies has a buffer of its own, and two views by
+   different indices may be of different rows: neither is covered. *)
+let fill_covers ~placements ~target tn =
+  let buffer, rows = resolved_view ~placements target in
+  let buffer', rows' = resolved_view ~placements tn in
+  let to_list rows = Array.to_list (Indexing.Index_vec.to_array rows) in
+  Tn.equal buffer buffer'
+  && List.is_prefix (to_list rows') ~prefix:(to_list rows) ~equal:Indexing.equal_axis_index
+
 (* Documented in the interface. [built_from] maps a storage to the incoming values its current value
    is built from, keeping only the storages [comp] writes: nothing else can be recomputed, and it
    keeps these sets small on a large forward, whose every node is otherwise built from all its
    inputs. A write through a view is a write to its parent. *)
-let forward_recomputed (comp : comp) =
+let forward_recomputed ?(placements = Tn.Placements.empty) (comp : comp) =
   let parents =
     fold_leaves comp.asgns
       ~init:(Map.empty (module Tn))
@@ -520,11 +534,10 @@ let forward_recomputed (comp : comp) =
           | Ops.Only_second -> (false, true)
           | Ops.Both_operands | Ops.Gated_second -> (not initialize_neutral, true)
         in
-        (* The initialization has cleared an operand that is a target or a view of one
-           (gh-ocannl-3244). Any other that shares a target's storage, as the parent of a view does,
-           may read cells the clear leaves alone. *)
+        (* An operand the initialization has cleared holds nothing of the incoming value
+           (gh-ocannl-3244). *)
         let targets = if initialize_neutral then collect_written (Leaf leaf) else no_nodes in
-        let rec cleared tn = Set.mem targets tn || Option.exists (Map.find parents tn) ~f:cleared in
+        let cleared tn = Set.exists targets ~f:(fun target -> fill_covers ~placements ~target tn) in
         let current_of buffers =
           current_of
             (List.filter buffers ~f:(function
@@ -604,10 +617,12 @@ let rec construction_storage tn =
 
 (* Documented in the interface. Over the whole computation, so how its members are grouped does not
    matter. *)
-let persists_undone (comp : comp) =
+let persists_undone ?placements (comp : comp) =
   if Set.is_empty comp.persists then no_nodes
   else
-    let recomputed = Set.map (module Tn) (forward_recomputed comp) ~f:construction_storage in
+    let recomputed =
+      Set.map (module Tn) (forward_recomputed ?placements comp) ~f:construction_storage
+    in
     Set.filter comp.persists ~f:(fun tn -> Set.mem recomputed (construction_storage tn))
 
 let sequence l =
@@ -904,9 +919,6 @@ let%track4_sexp neutral_init ~placements ~static_indices ~(projections : Indexin
     in
     init_loop [] (List.zip_exn (Array.to_list projections.lhs_dims) (Array.to_list extents))
 
-(* The node whose buffer [get] and [set] reach for [tn]: a slice-alias view's parent. *)
-let storage ~placements tn = fst (resolve_alias ~placements tn Indexing.Index_vec.empty)
-
 (* Whether an accumulation into [target] clears it first. The clear can be dropped only where nobody
    can tell: every cell is stored exactly once ([projections], the target's view as the written
    side; [None] where its writes cannot be attributed), and no operand reads the target's storage,
@@ -915,7 +927,8 @@ let storage ~placements tn = fst (resolve_alias ~placements tn Indexing.Index_ve
    do not, the clear changes no value. A merge buffer is storage of its own. *)
 let needs_neutral_init ~placements ~initialize_neutral ~target ~operands projections =
   let reads_target = function
-    | Node tn -> Tn.equal (storage ~placements tn) (storage ~placements target)
+    | Node tn ->
+        Tn.equal (fst (resolved_view ~placements tn)) (fst (resolved_view ~placements target))
     | Merge_buffer _ -> false
   in
   initialize_neutral
@@ -1043,7 +1056,9 @@ let rev_target_projections ~placements ~(projections : Indexing.projections) ~lh
              compared after [resolve_alias], as [set] and [get] resolve it, so two slice-alias
              views of one parent count as one. A storage named by more than one target keeps the
              read-add-write form and its init. *)
-          let storage = function Node tn | Merge_buffer tn -> storage ~placements tn in
+          let storage = function
+            | Node tn | Merge_buffer tn -> fst (resolved_view ~placements tn)
+          in
           let shared =
             Array.existsi lhses ~f:(fun j buf ->
                 j <> i && Option.exists buf ~f:(fun buf -> Tn.equal (storage buf) (storage target)))

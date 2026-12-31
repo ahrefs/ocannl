@@ -684,7 +684,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules accum_neutral_store)
- (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  initializing_ops
+  arrayjit.verdict
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -697,7 +703,13 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules accum_self_read)
- (libraries base ocannl stdio arrayjit.verdict neural_nets_lib.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  initializing_ops
+  arrayjit.verdict
+  neural_nets_lib.context)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

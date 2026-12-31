@@ -458,6 +458,8 @@
 =:@- reads its target, an intermediate that is inlined: [inf inf inf inf]
 =:@- reads its target, an intermediate that is inlined: the value is the one after a clear: true
 =:@- reads its target, an intermediate that is inlined: the spelled-out form agrees: true
+two contributions after one clear: [2.0000 2.0000 2.0000 2.0000]
+two contributions after one clear: the value is the documented one: true
 a transposed target: [0.0000 0.0000 0.0000 0.0000]
 a transposed target: the value is the documented one: true
 a concatenation in segment order: [0.0000 0.0000 0.0000 0.0000]
