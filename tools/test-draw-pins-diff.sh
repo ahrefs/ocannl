@@ -188,10 +188,10 @@ fixture() { # abandon the leg when the shared fixture is not what its checks ass
 }
 short() { git -C "$R" rev-parse --short=12 "$1"; }
 clock() { cat "$DRAW_PINS_FIXTURE_CLOCK" 2>/dev/null || echo 0; }
-# A copy of the subject with one line rewritten, beside the helpers it sources.
-mutated() { # NAME FROM TO: prints the mutant's path
+# A copy of the subject, with one line rewritten when FROM and TO are given, beside the helpers it sources.
+mutated() { # NAME [FROM TO]: prints the mutant's path
   mkdir -p "$TMP/$1" && cp "$script_dir/credential-env.sh" "$script_dir/opam-env.sh" "$script_dir/scratch-worktree.sh" "$TMP/$1/" &&
-    harness_line_mutant "$subject" "$TMP/$1/draw-pins-diff.sh" "$2" "$3" &&
+    harness_line_mutant "$subject" "$TMP/$1/draw-pins-diff.sh" "${@:2}" &&
     chmod +x "$TMP/$1/draw-pins-diff.sh" && printf '%s' "$TMP/$1/draw-pins-diff.sh"
 }
 
@@ -251,7 +251,9 @@ leg2() {
   has "still names the dropout pin" "$err" 'draw-pins-diff: DIFFERS  dropout_mask_varies (exit 0 at base, 0 at head)'
   untouched
   local m caller_at
-  m=$(mutated hooked 'unset $git_local_vars' ':') ||
+  m=$(mutated hooked) &&
+    harness_line_mutant "$script_dir/scratch-worktree.sh" "$TMP/hooked/scratch-worktree.sh" \
+      'unset $scratch_worktree_git_vars' ':' ||
     { harness_abandon "cannot write the mutant that keeps git's repository-local variables"; return; }
   run_hooked "$m"
   caller_at=$(git -C "$R" rev-parse HEAD)

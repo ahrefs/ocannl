@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # The leg the harnesses of tools/scratch-worktree.sh's four callers share (gh-ocannl-3214): where a
 # tool puts its scratch directory, and that neither it nor the worktree's registration outlives a
-# signal. Sourced by each harness, which has defined $subject, $R (its planted repository), $TMP,
-# $out, $err, expect_rc and untouched, and has made $TMP/subject-tmp, empty. It creates its stand-ins
-# and records at fixed paths under $TMP, the harness's own scratch, and writes nowhere else.
+# signal; and that git reads the throwaway worktree there, whatever repository a hook exported
+# (gh-ocannl-3268). Sourced by each harness, which has defined $subject, $R (its planted
+# repository), $TMP, $out, $err, expect_rc and untouched, and has made $TMP/subject-tmp, empty. It
+# creates its stand-ins and records at fixed paths under $TMP, the harness's own scratch, and
+# writes nowhere else.
 #
 # Each run is ended by a SIGTERM that a stand-in for a program the subject starts sends as that
 # program makes, or removes, something: to the subject's own pid as the program returns, or, in the
@@ -41,10 +43,10 @@ scratch_worktree_is_under() { # LABEL PARENT: the last run made, and removed, a 
 }
 
 scratch_worktree_leg() { # ARG...: arguments that take the subject to its first build
-  local stub="$TMP/scratch-stub" bystander="$R/.git/worktrees/bystander" step term git mktemp other admin
+  local stub="$TMP/scratch-stub" bystander="$R/.git/worktrees/bystander" step term git mktemp other admin made
   git=$(command -v git) mktemp=$(command -v mktemp)
   term="kill -TERM \"\$(cat \"$TMP/scratch-pid\")\""
-  mkdir -p "$stub/all" "$stub/mktemp" "$stub/worktree" "$stub/dune" "$stub/nogit" "$stub/noadmin" \
+  mkdir -p "$stub/all" "$stub/mktemp" "$stub/worktree" "$stub/dune" "$stub/nogit" "$stub/noadmin" "$stub/hooked" \
     "$stub/group-mktemp" "$stub/group-remove" \
     "$stub/retaken" "$TMP/other-tmp"
   printf '#!/bin/sh\necho $$ >"%s"\nexec "%s" "$@"\n' "$TMP/scratch-pid" "$subject" >"$stub/subject"
@@ -52,6 +54,10 @@ scratch_worktree_leg() { # ARG...: arguments that take the subject to its first 
   printf '#!/bin/sh\n"%s" "$@"\n%s\n' "$stub/all/mktemp" "$term" >"$stub/mktemp/mktemp"
   printf '#!/bin/sh\n"%s" "$@" || exit\ncase " $* " in *" worktree add "*) %s ;; esac\n' "$git" "$term" >"$stub/worktree/git"
   printf '#!/bin/sh\n%s\n' "$term" >"$stub/dune/dune"
+  # The git directory and the configuration that the subject's environment gives the tree it asks dune
+  # to build, and what `git -c` left in that environment.
+  printf '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" != --root ] || root=$2; shift; done\n"%s" -C "$root" rev-parse --absolute-git-dir >"%s"\n"%s" config planted.kept >"%s"\necho "${GIT_CONFIG_PARAMETERS-unset}" >"%s"\n%s\n' \
+    "$git" "$TMP/hooked-git-dir" "$git" "$TMP/hooked-config" "$TMP/hooked-parameters" "$term" >"$stub/hooked/dune"
   printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$git" >"$stub/nogit/git"
   printf '#!/bin/sh\ncase " $* " in *" --absolute-git-dir "* | *" worktree remove "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
     "$git" >"$stub/noadmin/git"
@@ -87,6 +93,25 @@ scratch_worktree_leg() { # ARG...: arguments that take the subject to its first 
     scratch_worktree_is_under "the scratch directory is under TMPDIR, and removed after a SIGTERM during $step" "$TMP/subject-tmp"
     untouched
   done
+  # As a git hook of the caller's checkout runs it.
+  rm -f "$TMP/hooked-git-dir" "$TMP/hooked-config" "$TMP/hooked-parameters"
+  GIT_DIR="$R/.git" GIT_WORK_TREE="$R" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=planted.kept GIT_CONFIG_VALUE_0=yes \
+    GIT_CONFIG_PARAMETERS="'http.extraheader'='Authorization: planted'" \
+    scratch_worktree_run hooked "$TMP/subject-tmp" "$@"
+  expect_rc "a SIGTERM during a build under a hook's GIT_DIR and GIT_WORK_TREE" 143
+  made=$(cat "$TMP/scratch-made" 2>/dev/null) || made=
+  admin=$(cat "$TMP/hooked-git-dir" 2>/dev/null) || admin=
+  case $admin in
+    */.git/worktrees/"${made##*/}") report 0 "under a hook's variables git reads the throwaway worktree, not the caller's checkout" ;;
+    *) report 1 "under a hook's variables git reads the throwaway worktree, not the caller's checkout" "git directory '$admin' for '$made'" ;;
+  esac
+  if [ "$(cat "$TMP/hooked-config" 2>/dev/null)" = yes ]; then report 0 "configuration passed by GIT_CONFIG_COUNT is kept"
+  else report 1 "configuration passed by GIT_CONFIG_COUNT is kept" "planted.kept: '$(cat "$TMP/hooked-config" 2>/dev/null)'"
+  fi
+  if [ "$(cat "$TMP/hooked-parameters" 2>/dev/null)" = unset ]; then report 0 "an authorization header passed by git -c does not reach dune"
+  else report 1 "an authorization header passed by git -c does not reach dune" "GIT_CONFIG_PARAMETERS: '$(cat "$TMP/hooked-parameters" 2>/dev/null)'"
+  fi
+  untouched
   rm -f "$TMP/other-run"
   scratch_worktree_run retaken "$TMP/subject-tmp" "$@"
   expect_rc "a SIGTERM as a removal completes and another run registers its worktree" 143
