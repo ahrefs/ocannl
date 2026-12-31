@@ -634,13 +634,14 @@ harness_cleanup() {
 # (./missing), `exec NAME`, a program a leg launches (a child bash gets no
 # handler, so a subject may meet a missing command), and a harness that calls
 # no harness_scratch. A leg that expects a missing command in its own shell
-# calls it as `(unset -f command_not_found_handle; NAME)`.
+# calls it as `(unset -f command_not_found_handle; NAME) 2>"$TMP/err"`: the
+# dispatcher reads the member's stderr for the diagnostic on its own account.
 # Bash 3.2 has no such hook: there only a run through tools/test-harnesses.sh
 # catches the call, from the member's stderr, and a harness run by itself, or a
 # leg that captures its stderr, stays green.
 harness_catch_missing_commands() {
   command_not_found_handle() { # NAME [ARG...]
-    printf '%s\t%q\t%s line %s\n' "${harness_leg_current:-(before any gate)}" "$1" \
+    printf '%s\0%q\0%s line %s\0' "${harness_leg_current:-(before any gate)}" "$1" \
       "${BASH_SOURCE[1]##*/}" "${BASH_LINENO[0]}" >>"$harness_scratch_dir/.harness-missing-commands"
     printf '%s: line %s: %s: command not found\n' "${BASH_SOURCE[1]}" "${BASH_LINENO[0]}" "$1" >&2
     return 127
@@ -649,7 +650,7 @@ harness_catch_missing_commands() {
 harness_missing_commands() { # finish: one FAIL for each recorded call site
   local record=${harness_scratch_dir:-}/.harness-missing-commands leg name site seen=$'\n'
   [ -n "${harness_scratch_dir:-}" ] && [ -s "$record" ] || return 0
-  while IFS=$'\t' read -r leg name site; do
+  while IFS= read -r -d '' leg && IFS= read -r -d '' name && IFS= read -r -d '' site; do
     case $seen in *$'\n'"$leg $name $site"$'\n'*) continue ;; esac
     seen=$seen"$leg $name $site"$'\n'
     report 1 "$leg: called $name, which is no command" "$site; what it was to check never ran"
@@ -661,7 +662,8 @@ harness_scratch() { # scratch prefix
     echo "could not create a temporary directory under ${TMPDIR:-/tmp}" >&2
     exit 2
   fi
-  harness_scratch_dir=$TMP
+  # Absolute, so that a leg in another directory finds it under a relative TMPDIR.
+  harness_scratch_dir=$(CDPATH= cd -- "$TMP" && pwd) || exit 2
   harness_catch_missing_commands
   # INT and TERM are trapped BEFORE EXIT, and the order is load-bearing
   # (gh-ocannl-2242). Setting an EXIT trap makes Bash install its own deferring

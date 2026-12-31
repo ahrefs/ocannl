@@ -115,12 +115,12 @@ case $MODE in
     harness_leg_run_errexit '3: an errexit leg whose child removes it' vanish ;;
   missing-command)
     # Each body calls a check that does not exist and passes the one after it:
-    # in sight, twice at one line, with its stderr and status thrown away, and
-    # from an `if` gate.
+    # in sight, twice at one line; in another directory, its stderr and status
+    # thrown away, under a leg name that holds a tab; and from an `if` gate.
     seen() { for turn in 1 2; do chek_seen "$turn"; done; report 0 'seen body'; }
-    hidden() { got=$(chek_hidden 2>/dev/null) || :; report 0 'hidden body'; }
+    hidden() { got=$(cd / && chek_hidden 2>/dev/null) || :; report 0 'hidden body'; }
     harness_leg_run '1: a check in sight' seen
-    harness_leg_run '2: a check out of sight' hidden
+    harness_leg_run $'2: a check\tout of sight' hidden
     if harness_leg '3: a gated check'; then chek_gated; report 0 'gated body'; fi ;;
   missing-expected)
     # The two ways a leg may meet a missing command on purpose.
@@ -617,9 +617,9 @@ else report 1 'harness_leg_run_errexit gates a body as harness_leg does' "exit $
 # tools/test-harnesses.sh reads the member's stderr instead.
 missing_support=$TMP/no-hook-support.sh
 sed '/^  harness_catch_missing_commands$/d' "$HERE/harness-support.sh" >"$missing_support"
-missing_probe() { # SUPPORT red|green LABEL
+missing_probe() { # SUPPORT red|green LABEL [TMPDIR]
   local rc=0 failed ok=0
-  SUPPORT=$1 LC_ALL=C MODE=missing-command probe || rc=$?
+  (cd "$TMP" && TMPDIR=${4:-$TMP} SUPPORT=$1 LC_ALL=C MODE=missing-command probe) || rc=$?
   failed=$(grep '^FAIL  ' "$TMP/out")
   grep -qx '.*probe.sh: line [0-9]*: chek_seen: command not found' "$TMP/out" &&
     [ "$(grep -cx 'PASS  \(seen\|hidden\|gated\) body' "$TMP/out")" = 3 ] || ok=1
@@ -628,7 +628,7 @@ missing_probe() { # SUPPORT red|green LABEL
       [ "$rc" = 1 ] && grep -qx '3 leg(s) failed (0 skipped)' "$TMP/out" &&
         grep -qx '      probe.sh line [0-9]*; what it was to check never ran' "$TMP/out" &&
         [ "$failed" = 'FAIL  1: a check in sight: called chek_seen, which is no command
-FAIL  2: a check out of sight: called chek_hidden, which is no command
+FAIL  2: a check'$'\t''out of sight: called chek_hidden, which is no command
 FAIL  3: a gated check: called chek_gated, which is no command' ] || ok=1 ;;
     green) [ "$rc" = 0 ] && [ -z "$failed" ] && grep -qx 'all legs passed (0 skipped)' "$TMP/out" || ok=1 ;;
   esac
@@ -636,6 +636,7 @@ FAIL  3: a gated check: called chek_gated, which is no command' ] || ok=1 ;;
 }
 if [ "$(bash -c 'echo "${BASH_VERSINFO[0]}"')" -ge 4 ]; then
   missing_probe "$SUPPORT" red 'a leg calling a name that is no command ends the harness red, named'
+  missing_probe "$SUPPORT" red 'a missing command is recorded from another directory under a relative TMPDIR' .
 else
   missing_probe "$SUPPORT" green 'Bash 3.2 has no missing-command hook: a harness run by itself stays green'
 fi
