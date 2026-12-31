@@ -25,3 +25,6 @@ on tuf_like at outproj b256, the coalesced walk picks 64x64x32/4x4 bgrid coal-k 
 on tuf_like at outproj b256, the uncoalesced walk picks guard-free 64x64x8/4x4 bgrid: true
 negative control: dropping barrier_rate on tuf_like flips outproj b256 back to 64x64x8/4x4: true
 dropping workgroup capacity on tuf_like flips the coalesced b256 pick to 64x64x128/4x4 bgrid coal-k: true
+on rog_like at qkv_tail b256, the walk picks a fused columns leaf, strictly below its pick without them: true
+on tuf_like at qkv_tail b256, the walk picks a fused columns leaf, strictly below its pick without them: true
+on rog_like under Metal's facts at qkv_tail b256, the walk picks as it does without the fused columns leaves: true
