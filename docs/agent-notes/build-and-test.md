@@ -7053,16 +7053,24 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   git ancestry.
 - **GPU runs a merge is held for (gh-ocannl-2880).** The `evidence` lines of
   `.github/ship-pr-merge-build` name a GPU run that a change of the paths in their `evidence-input`
-  globs owes: `metal-sketch-menu` for the modules that build and enumerate the sketch menu,
-  `cuda-seeded-plan` for the seeding gate and its score, and `hip-discrete-seeded-plan` and
-  `hip-unified-seeded-plan` for the gate on HIP's two memory models. `pr-review.sh merge` refuses
+  globs owes: `metal-sketch-menu` for the modules that build and enumerate the sketch menu, and
+  `cuda-seeded-plan`, `hip-discrete-seeded-plan` and `hip-unified-seeded-plan` for the seeding gate.
+  The gate's paths are the files that decide it or compute its score (`autotune_seeded.ml`,
+  `autotune_ranking.ml`, `cost_model.ml`), the same three for every device that runs it: unified HIP
+  publishes a cache rate and no capacity, so a change of `Cost_model.priced_reuse` can break the gate
+  there alone. Outside the gate's lines, a closed list: the sketch menu, the schedule transforms,
+  each backend's own files and rates, `hardware_gate.ml` and the search harness.
+  `pr-review.sh merge` refuses
   the PR until a comment whose first line is
   `ship-pr-evidence: clean|finding <name> head=<head sha> run=<box>:<run dir>` stands at the head
   being merged, for each name it owes. Run them once on the final head, before asking for the merge:
   a push owes them again, unless no input of the run changed and the line is restated for the new
-  head. When no box can make a run (its only box is down), post a `finding` whose `run=` names what
-  says so, such as the fleet's record of the outage: the wave's coordinator answers it, and nothing
-  else lets the merge through. The merge build and the cc loop cannot
+  head. When no box can make a run, post a `finding` that says below its
+  line that the run is outstanding: only the wave coordinator's answer lets the merge through. While
+  minix-amd-linux, the one unified-memory HIP box, is down, that is
+  `ship-pr-evidence: finding hip-unified-seeded-plan head=<head sha> run=ahrefs/ocannl/issues/3228`,
+  and the PR is added to the list of merges on that issue, which is what runs when the box is back.
+  The merge build and the cc loop cannot
   stand in: withholding the conv depth twins of a masked accumulator (the menu before 6cb7e6ada)
   passes `schedule_conv_gemm` on cc and CUDA and fails its literal seed count on Metal alone. The
   list is the least a merge waits for. A change to the seeding gate still owes the wider set of
