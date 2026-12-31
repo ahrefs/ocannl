@@ -635,15 +635,15 @@ module Make (D : Driver) = struct
       (D.lowered_for_decisions ?name ~decisions ~facts:target.mt_facts ~limits:target.mt_limits
          ~accum_prec:target.mt_capabilities.Ir.Backend_intf.accum_prec ctx comp bindings)
 
-  let model_selection ?name ~target ctx comp bindings =
-    model_selection_of ~target ~static_indices:(Idx.bound_symbols bindings)
+  let model_selection ?name ?(admit = fun _ -> true) ~target ctx comp bindings =
+    model_selection_of ~admit ~target ~static_indices:(Idx.bound_symbols bindings)
       ~placement_surface:(fun () -> placement_surface ?name ~target ctx comp bindings)
       ~selection_input:(fun ~decisions ->
         selection_input ?name ~decisions ~target ctx comp bindings)
 
-  let model_default ?name ?report ctx comp bindings =
+  let model_default ?name ?admit ?report ctx comp bindings =
     let emit r = Option.iter report ~f:(fun f -> f r) in
-    match model_selection ?name ~target:(model_target_of ctx) ctx comp bindings with
+    match model_selection ?name ?admit ~target:(model_target_of ctx) ctx comp bindings with
     | None ->
         emit no_selection;
         D.compile ?name ctx comp bindings

@@ -360,3 +360,49 @@ let rescreen ~read entries =
   in
   let strip = List.map ~f:(fun (e, (r, _)) -> (e, r)) in
   (strip kept, strip dropped)
+
+(** [claim_calibration_file file]: refuses, before a search, a config [autotune_calibration_file]
+    whose rows {!search_readings} could not take for that search's own: none is named, or it holds
+    rows already. *)
+let claim_calibration_file file =
+  if String.is_empty file then Error "no autotune_calibration_file is set"
+  else if
+    Stdlib.Sys.file_exists file
+    && Int64.(Stdio.In_channel.with_file file ~f:Stdio.In_channel.length > 0L)
+  then Error (file ^ " already holds rows, which may be another search's")
+  else Ok ()
+
+(** [search_readings ~candidates_timed lines]: what a search read for each candidate, by label, from
+    the calibration rows it wrote -- the least where a label was timed twice. Refused where a row
+    does not parse, or the admitted rows are not as many as the search's
+    {!Autotune.report.candidates_timed}: an append that fails only warns (gh-ocannl-2624), so a
+    missing row could be the fastest candidate's. *)
+let search_readings ~candidates_timed lines =
+  let rows = List.map lines ~f:(fun l -> (l, Ir.Calibration.of_line l)) in
+  match List.find rows ~f:(fun (_, row) -> Option.is_none row) with
+  | Some (l, _) -> Error ("unreadable calibration row: " ^ l)
+  | None ->
+      let admitted =
+        List.filter_map rows ~f:(function
+          | _, Some { Ir.Calibration.admission = Admitted; measured_ms = Some ms; label; _ } ->
+              Some (label, ms)
+          | _ -> None)
+      in
+      if List.length admitted <> candidates_timed then
+        Error
+          (Printf.sprintf "%d admitted calibration rows for %d timed candidates"
+             (List.length admitted) candidates_timed)
+      else Ok (Map.of_alist_reduce (module String) admitted ~f:Float.min)
+
+(** [fastest readings among]: the label of [among] the search read as fastest. Refused where none
+    was read, and where two share the least recorded reading: a row floors its time to six decimals,
+    which hides the order the search saw. *)
+let fastest readings among =
+  let read =
+    List.filter_map among ~f:(fun l -> Option.map (Map.find readings l) ~f:(fun ms -> (l, ms)))
+  in
+  match List.sort read ~compare:(fun (_, a) (_, b) -> Float.compare a b) with
+  | [] -> Error "the search timed none"
+  | (a, least) :: (b, next) :: _ when Float.equal least next ->
+      Error (Printf.sprintf "%s and %s tie at %.6f ms" a b least)
+  | (label, ms) :: _ -> Ok (label, ms)

@@ -258,3 +258,68 @@ let () =
     && Option.is_none (R.screen_reading (-0.5))
     && Option.is_none (R.screen_reading Float.nan)
     && Option.is_none (R.screen_reading Float.infinity))
+
+(* gh-ocannl-3209: a runner that re-times the leaf a search read as fastest finds it in the
+   calibration rows the search wrote. Each way the rows can fail to name it is refused, beside a
+   file that does. *)
+let () =
+  let row ?(admission = Ir.Calibration.Admitted) label measured_ms =
+    Ir.Calibration.to_line
+      {
+        backend = "cuda";
+        digest = "d";
+        routine = "r";
+        label;
+        measured_ms;
+        model_ms = None;
+        kernels = 1;
+        flops = 1;
+        bytes = 1;
+        flops_approx = false;
+        bytes_approx = false;
+        opaque = false;
+        admission;
+        settle = Some Ir.Calibration.Measured_batch;
+      }
+  in
+  let rows =
+    [
+      row "a" (Some 0.5);
+      row "b" (Some 0.25);
+      row "a" (Some 0.125);
+      row ~admission:Ir.Calibration.Refused_contended "c" None;
+    ]
+  in
+  let refused r = Result.is_error r in
+  let fastest ~candidates_timed rows among =
+    Result.bind (R.search_readings ~candidates_timed rows) ~f:(fun t -> R.fastest t among)
+  in
+  p "search rows: a label's reading is its least, and a refused window is none"
+    (match fastest ~candidates_timed:3 rows [ "a"; "b"; "c" ] with
+    | Ok (l, ms) -> String.equal l "a" && Float.equal ms 0.125
+    | Error _ -> false);
+  p "search rows: only the labels asked about compete"
+    (match fastest ~candidates_timed:3 rows [ "b"; "c" ] with
+    | Ok (l, _) -> String.equal l "b"
+    | Error _ -> false);
+  p "search rows: a lost row is refused" (refused (R.search_readings ~candidates_timed:4 rows));
+  p "search rows: a row too many is refused" (refused (R.search_readings ~candidates_timed:2 rows));
+  p "search rows: a row that does not parse is refused"
+    (refused (R.search_readings ~candidates_timed:3 ("torn" :: rows)));
+  p "search rows: a family the search never timed is refused"
+    (refused (fastest ~candidates_timed:3 rows [ "c" ]));
+  (* 10.00016 and 10.00004 ms over 200 launches: the search tells them apart, the rows do not. *)
+  let tied = [ row "a" (Some 0.0500008); row "b" (Some 0.0500002); row "d" (Some 0.0600008) ] in
+  p "search rows: two readings the file floors to one are refused"
+    (refused (fastest ~candidates_timed:3 tied [ "a"; "b"; "d" ]));
+  p "search rows: a tie above the least reading is none"
+    (match fastest ~candidates_timed:4 (row "e" (Some 0.01) :: tied) [ "a"; "b"; "e" ] with
+    | Ok (l, _) -> String.equal l "e"
+    | Error _ -> false);
+  let file = Stdlib.Filename.temp_file "bench_retime_spread" ".tsv" in
+  p "calibration file: an empty one is taken" (Result.is_ok (R.claim_calibration_file file));
+  Out_channel.write_all file ~data:(row "a" (Some 0.5) ^ "\n");
+  p "calibration file: one that holds rows is refused" (refused (R.claim_calibration_file file));
+  Stdlib.Sys.remove file;
+  p "calibration file: one not there yet is taken" (Result.is_ok (R.claim_calibration_file file));
+  p "calibration file: none named is refused" (refused (R.claim_calibration_file ""))

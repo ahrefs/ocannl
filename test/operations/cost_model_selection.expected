@@ -40,6 +40,7 @@ the below-threshold pick computes the host's values exactly: true
 a segment has a leaf strictly between its configured and its search preset: true
 a segment has a leaf strictly below both of its presets: true
 the pick is a per-segment substitution: true
+a caller's admit that refuses every leaf leaves the model on its incumbent there: true
 each entry of the picked substitution ranks strictly below its segment's lower preset: true
 the configured-price pick computes the host's values exactly: true
 each explained segment is listed once: true

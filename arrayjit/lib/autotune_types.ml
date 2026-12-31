@@ -1154,7 +1154,8 @@ type model_choice = {
   mc_excluded : int;
       (** Sketch candidates kept out of the ranking where the model starts from the seeded plan
           (CUDA and HIP, seeding on) and the admission policy excludes their schedule form
-          (gh-ocannl-1253, gh-ocannl-1663). A leaf excluded here is never scored. *)
+          (gh-ocannl-1253, gh-ocannl-1663), or refused by the caller's [admit] on any backend
+          (gh-ocannl-3209). A leaf excluded here is never scored. *)
   mc_placement_rank_ms : float option;
       (** The ranking score in ms the placement pre-search (config [model_default_placements]) gave
           the leaf it won with -- the picked placements', or the default placements' where no flip

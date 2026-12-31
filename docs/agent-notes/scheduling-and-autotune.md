@@ -3236,16 +3236,18 @@ files.
   of its own, the tail keeps the `(h, e)` axes and trims the merged chain. And skipping the tail is
   not enough for the fused twin's companion coverage, because `Sched.aligned_chains` reads the whole
   routine, skipped nests included: `matmul_coverage_view` judges that twin on the code the fusion
-  leaves, so a second consumer over the uncoalesced axes still refutes it. The untuned model takes
-  none of these leaves (`model_admits`). `schedule_coalesce`'s `cf*` legs pin the op on both sides
-  of its boundary, its `cot*` legs the seeds.
+  leaves, so a second consumer over the uncoalesced axes still refutes it. The untuned model
+  picks among these leaves on CUDA and HIP only, where it starts from the seeded plan
+  (`model_admits`); `seeded_default`, the default profile's untuned compile, never proposes them.
+  `schedule_coalesce`'s `cf*` legs pin the op on both sides of its boundary, its `cot*` legs the
+  seeds and who admits them; `model_coalesced_admission` pins the pick.
   **They pay** (gh-ocannl-3209, at `ec8cd41ff`; `bench_rank_site`'s `qkv_tail` site under
   `BENCH_FUSED_COLUMNS=1`, median paired ratio of 24 rounds, range over three processes). Pick =
-  the leaf `model_default` would take were they admitted, over what it takes; leaf = the fastest
+  the leaf `model_default` takes, over what it takes with them refused; leaf = the fastest
   fused `coal-n` leaf over the fastest uncoalesced one. `rog` is CUDA, `tuf` HIP with discrete memory.
-  The gain is the column tile a head narrower than the tile rules out; a 64-wide head has none. The
-  refusal is double: with a seeded incumbent `scalar_blocktile` refuses every fused leaf too, so
-  dropping `model_admits`' own arm changes nothing on CUDA and HIP. A batch axis of extent 1 gets no
+  The gain is the column tile a head narrower than the tile rules out; a 64-wide head has none.
+  `scalar_blocktile` refuses every fused leaf, so `model_admits` judges the leaf without its fusion
+  and its layout. A batch axis of extent 1 gets no
   fused seed ("the tail nest's depth does not match the reduction output's rank"), a program without
   a batch axis does: the `gpt2` site's tuned search seeds `q`, `k` and `v` alike and crowned one.
   HIP with unified memory and Metal were not timed. The numbers (the leaf ratios of the first and

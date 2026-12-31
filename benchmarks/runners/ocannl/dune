@@ -65,7 +65,13 @@
  (name bench_retime)
  (package neural_nets_lib)
  (modules bench_retime)
- (libraries base arrayjit.utils neural_nets_lib.context bench_design))
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.utils
+  neural_nets_lib.context
+  bench_design))
 
 ; The hip-phase lines of bench_rank_site's BENCH_PHASE_TRACE. A library so that
 ; test/operations/bench_phase_trace_lines drives it on synthetic probe readings, with no GPU.

@@ -33,18 +33,19 @@
    Nothing in those lines is a value check: the tuner's own validation and the timings are the
    point.
 
-   [BENCH_FUSED_COLUMNS=1], with [BENCH_TUNE=1] on CUDA or HIP (gh-ocannl-3209): what
-   [Autotune.model_admits]' refusal of the fused [coal-n] leaves costs here. After the search, four
-   routines are re-timed together, each linked twice: what [Autotune.model_default] compiles
-   ([kept]), the leaf it would pick were those leaves admitted ([lifted]; [kept] again where none
-   ranks strictly below every admitted candidate), and the fused [coal-n] and the uncoalesced
-   whole-routine leaf the search itself read as fastest, taken from the rows it appends to config
-   [autotune_calibration_file], which must be set. [BENCH_RETIME_CALLS] (default 24, which balances
-   the visiting order for 4, 6 and 8 links) readings each. A round with a refused reading is dropped
-   whole. One [rank-site: duel] line per comparison carries [Bench_retime.controlled_ratio]'s
-   verdict and the median ratio of each identical pair ([base_repeat], [variant_repeat]), and the
-   outputs of all links must be equal: every input is a small dyadic, so every order sums exactly.
-   [zeros] counts the outputs the relu clipped. *)
+   [BENCH_FUSED_COLUMNS=1], with [BENCH_TUNE=1] on CUDA or HIP (gh-ocannl-3209): what admitting the
+   fused [coal-n] leaves ([Autotune.model_admits]) gains here. After the search, four routines are
+   re-timed together, each linked twice: what [Autotune.model_default] compiles ([lifted]), what it
+   compiles with those leaves refused to its whole-routine and its per-segment walks ([kept]), and
+   the fused [coal-n] and the uncoalesced whole-routine leaf the search itself read as fastest,
+   taken from the rows it writes to config [autotune_calibration_file]. The run stops where those
+   rows cannot say which leaf that was: a file that held rows before, a row count other than the
+   search's, or a tie. [BENCH_RETIME_CALLS] (default 24, which balances the visiting order for 4, 6
+   and 8 links) readings each. A round with a refused reading is dropped whole. One [rank-site:
+   duel] line per comparison carries [Bench_retime.controlled_ratio]'s verdict and the median ratio
+   of each identical pair ([base_repeat], [variant_repeat]), and the outputs of all links must be
+   equal: every input is a small dyadic, so every order sums exactly. [zeros] counts the outputs the
+   relu clipped. *)
 
 open Base
 open Ocannl
@@ -105,23 +106,9 @@ let whole_leaves ctx opt =
      ~capabilities ~is_gpu:true ~is_cpu:false ~limits ~static_indices:[] opt)
     .Autotune.ss_whole
 
-(* What the search read for each candidate, by label: the calibration rows it appended to [file]
-   past [from] bytes. The search ranks a candidate by that same number, the least per-launch time of
-   its admitted window. *)
-let search_readings ~file ~from =
-  let text =
-    Stdio.In_channel.with_file file ~f:(fun ic ->
-        Stdio.In_channel.seek ic from;
-        Stdio.In_channel.input_all ic)
-  in
-  List.fold (String.split_lines text)
-    ~init:(Map.empty (module String))
-    ~f:(fun readings line ->
-      match Ir.Calibration.of_line line with
-      | None -> failwith ("bench_rank_site: unreadable calibration row: " ^ line)
-      | Some { admission = Admitted; measured_ms = Some ms; label; _ } ->
-          Map.update readings label ~f:(Option.value_map ~default:ms ~f:(Float.min ms))
-      | Some _ -> readings)
+let or_refuse what = function
+  | Ok v -> v
+  | Error why -> failwith (Printf.sprintf "bench_rank_site: %s: %s" what why)
 
 let compile_leaf ctx ~name comp label =
   let limits = Context.hardware_limits ctx in
@@ -138,7 +125,7 @@ let compile_leaf ctx ~name comp label =
             ])
     ctx comp Ir.Indexing.Empty
 
-(* [timed]: {!search_readings} of the search. *)
+(* [timed]: {!Bench_retime.search_readings} of the search. *)
 let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
   let leaves =
     Context.lowered_for_decisions ~name ctx comp Ir.Indexing.Empty
@@ -148,14 +135,9 @@ let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
   let fused = labels ~f:is_fused_columns in
   let uncoalesced = labels ~f:(fun p -> Option.is_none p.Autotune.sk_coalesce) in
   let fastest what among =
-    List.filter_map among ~f:(fun l -> Option.map (Map.find timed l) ~f:(fun ms -> (l, ms)))
-    |> List.min_elt ~compare:(fun (_, a) (_, b) -> Float.compare a b)
-    |> function
-    | Some (l, ms) ->
-        Stdio.printf "rank-site: fastest site=%s among=%S label=%S search_ms=%.6f\n%!" site what l
-          ms;
-        l
-    | None -> failwith (Printf.sprintf "bench_rank_site: the search timed no %s leaf" what)
+    let l, ms = or_refuse (what ^ " leaves") (Bench_retime.fastest timed among) in
+    Stdio.printf "rank-site: fastest site=%s among=%S label=%S search_ms=%.6f\n%!" site what l ms;
+    l
   in
   let fastest_fused = fastest "fused coal-n" fused
   and fastest_uncoalesced = fastest "uncoalesced" uncoalesced in
@@ -164,38 +146,31 @@ let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
     Int.incr links;
     compile ~name:(Printf.sprintf "%s_duel%d" name !links)
   in
-  let pick = ref None in
-  let compile_kept ~name =
-    Autotune.model_default ~name ~report:(fun c -> pick := Some c) ctx comp Ir.Indexing.Empty
-  in
-  let kept_link = link compile_kept in
-  let kept = (Option.value_exn !pick).Autotune.mc_label in
-  (* The walk's threshold is the best rank among the incumbent, its anchor and the admitted leaves,
-     and only a strictly better coalesced leaf displaces it, where the model visits those leaves at
-     all. *)
-  let coalesced = Autotune.model_ranks_coalesced ~limits:(Context.hardware_limits ctx) in
-  let lifted =
-    let ranked ~f =
-      (Autotune.model_explain ~name ~coalesced:true ctx comp Ir.Indexing.Empty).Autotune.x_routine
-      |> List.filter_map ~f:(fun (l, ex) ->
-          if f l ex then Option.map ex.Autotune.ex_rank_ms ~f:(fun ms -> (l, ms)) else None)
-      |> List.min_elt ~compare:(fun (_, a) (_, b) -> Float.compare a b)
+  let pick ?admit () =
+    let choice = ref None in
+    let compile ~name =
+      Autotune.model_default ~name ?admit
+        ~report:(fun c -> choice := Some c)
+        ctx comp Ir.Indexing.Empty
     in
-    match
-      ( ranked ~f:(fun l _ -> List.mem fused l ~equal:String.equal),
-        ranked ~f:(fun _ ex -> ex.ex_admitted) )
-    with
-    | Some (l, rank), Some (_, threshold) when coalesced && Float.(rank < threshold) -> l
-    | _ -> kept
+    let linked = link compile in
+    ((Option.value_exn !choice).Autotune.mc_label, compile, linked)
+  in
+  let lifted, compile_lifted, lifted_link = pick () in
+  let kept, compile_kept, kept_link = pick ~admit:(fun p -> not (is_fused_columns p)) () in
+  let compile label =
+    if String.equal label lifted then compile_lifted
+    else if String.equal label kept then compile_kept
+    else fun ~name -> compile_leaf ctx ~name comp label
   in
   let arms =
-    List.dedup_and_sort [ lifted; fastest_fused; fastest_uncoalesced ] ~compare:String.compare
-    |> List.filter ~f:(fun l -> not (String.equal l kept))
+    List.dedup_and_sort [ kept; fastest_fused; fastest_uncoalesced ] ~compare:String.compare
+    |> List.filter ~f:(fun l -> not (String.equal l lifted))
   in
-  let compile label =
-    if String.equal label kept then compile_kept else fun ~name -> compile_leaf ctx ~name comp label
+  let first =
+    (lifted, lifted_link)
+    :: List.map arms ~f:(fun l -> (l, if String.equal l kept then kept_link else link (compile l)))
   in
-  let first = (kept, kept_link) :: List.map arms ~f:(fun l -> (l, link (compile l))) in
   (* The repeats are linked in the reverse order, so neither copy is always the older one. *)
   let again = List.rev_map first ~f:(fun (l, _) -> (l, link (compile l))) in
   let all = List.map (first @ again) ~f:snd in
@@ -379,8 +354,9 @@ let () =
   if duel && not (tune && (Context.backend_facts ctx).Ir.Backend_intf.seeds_untuned_default) then
     failwith "bench_rank_site: BENCH_FUSED_COLUMNS=1 needs BENCH_TUNE=1 on CUDA or HIP";
   let calibration_file = Utils.registered_text ~arg_name:"autotune_calibration_file" in
-  if duel && String.is_empty calibration_file then
-    failwith "bench_rank_site: BENCH_FUSED_COLUMNS=1 needs --ocannl_autotune_calibration_file=PATH";
+  if duel then
+    or_refuse "BENCH_FUSED_COLUMNS=1 needs a new --ocannl_autotune_calibration_file"
+      (Bench_retime.claim_calibration_file calibration_file);
   let ms = Option.value_map ~default:"n/a" ~f:(Printf.sprintf "%.6f") in
   let sum =
     Option.value_map ~default:"n/a" ~f:(fun xs ->
@@ -514,13 +490,6 @@ let () =
         print_seed (Option.value_or_thunk !observed ~default:listing_seed);
         result
     in
-    (* The rows, not [on_candidate_measured]: a replaced seam turns the search's hopeless-window cut
-       off. *)
-    let rows_before =
-      if duel && Stdlib.Sys.file_exists calibration_file then
-        Stdio.In_channel.with_file calibration_file ~f:Stdio.In_channel.length
-      else 0L
-    in
     let _ctx, _routine =
       if not phase_trace then run_tune ()
       else Bench_phase_trace.observe ~site ~emit:(fun line -> Stdio.eprintf "%s\n%!" line) run_tune
@@ -545,5 +514,11 @@ let () =
           r.Autotune.best_label r.Autotune.best_ms r.Autotune.candidates_timed
           (Autotune.finals_fields r) timing_decisions;
         if duel then
-          let timed = search_readings ~file:calibration_file ~from:rows_before in
+          let timed =
+            (if Stdlib.Sys.file_exists calibration_file then
+               Stdio.In_channel.read_lines calibration_file
+             else [])
+            |> Bench_retime.search_readings ~candidates_timed:r.Autotune.candidates_timed
+            |> or_refuse "the search's calibration rows"
+          in
           fused_columns_duel ~site ~name ~timed ctx comp result

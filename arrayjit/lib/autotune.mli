@@ -604,6 +604,7 @@ module Make (D : Driver) : sig
 
   val model_default :
     ?name:string ->
+    ?admit:(sketch_params -> bool) ->
     ?report:(model_choice -> unit) ->
     D.ctx ->
     D.program ->
@@ -644,7 +645,9 @@ module Make (D : Driver) : sig
       that pipeline there is nothing left to fall back to, so its failures propagate as they would
       from [Context.compile], without a duplicate attempt. Unlike {!tune}, nothing is executed and
       no cache is involved — results depend only on the computation, backend, and envelope
-      constants.
+      constants. [admit] (default: every leaf) narrows the sketch leaves that may compete, of the
+      whole routine and of its segments, never the plan the model starts from: how a benchmark
+      compiles what the model would pick without a family (gh-ocannl-3209).
 
       Being a drop-in for [Context.compile] includes its [name] (gh-ocannl-669): it names the
       routine and every artifact of this compile — the model pick's, the fallback's, and the

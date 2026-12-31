@@ -1,6 +1,7 @@
 open Autotune_types
 
 val model_selection_of :
+  admit:(Sketch_families.sketch_params -> bool) ->
   target:model_target ->
   static_indices:Ir.Indexing.static_symbol list ->
   placement_surface:(unit -> placement_surface) ->
@@ -8,7 +9,8 @@ val model_selection_of :
     (decisions:(Ir.Tnode.t * Ir.Tnode.Search_request.t) list -> Ir.Low_level.optimized) ->
   Autotune_seeded.model_selection option
 (** Shared by [Make.model_default] and [Make.model_pick]. The placement search runs here, and the
-    returned transform selects a schedule on the lowering supplied by the caller. *)
+    returned transform selects a schedule on the lowering supplied by the caller. [admit] narrows
+    the sketch leaves that compete, of the routine and of its segments. *)
 
 val model_explain_of :
   coalesced:bool ->

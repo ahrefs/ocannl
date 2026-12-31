@@ -641,6 +641,14 @@ let () =
       ~report:(fun r -> priced_choice := Some r)
       priced_ctx priced_comp Ir.Indexing.Empty
   in
+  (* The same compile with every leaf refused by its caller (gh-ocannl-3209). *)
+  let refused_choice = ref None in
+  ignore
+    (Autotune.model_default ~name:"configured_price_refused"
+       ~admit:(fun _ -> false)
+       ~report:(fun r -> refused_choice := Some r)
+       (Context.auto ()) priced_comp Ir.Indexing.Empty
+      : Context.t * Context.routine);
   Utils.unstate_config "cpu_schedule_min_work";
   let priced = Option.value_exn ~here:[%here] !priced_choice in
   (* A segment's two presets and its leaves' ranks. *)
@@ -710,6 +718,10 @@ let () =
             Option.value ~default:[] (read entries priced_explained.Autotune.x_segments))
   in
   p "the pick is a per-segment substitution" (not (List.is_empty picked_entries));
+  p "a caller's admit that refuses every leaf leaves the model on its incumbent there"
+    (match (!refused_choice, priced_explained.Autotune.x_routine) with
+    | Some r, (incumbent, _) :: _ -> String.equal r.Autotune.mc_label incumbent
+    | _ -> false);
   p_all "each entry of the picked substitution ranks strictly below its segment's lower preset"
     picked_entries ~f:(fun (xs, r) ->
       match presets xs with

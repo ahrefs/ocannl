@@ -20,8 +20,9 @@ module CM = Ir.Cost_model
    [sel_transforms] to, under [target] -- the context's own for [model_default], a stand-in's for
    {!model_pick}. [None] where it ranks nothing (no envelope constants, or the default annotator
    off). The selection itself runs in [sel_transforms], on whatever lowering it is handed; the
-   placement pre-search (config [model_default_placements]) has already run. *)
-let model_selection_of ~target ~static_indices ~placement_surface ~selection_input =
+   placement pre-search (config [model_default_placements]) has already run. [admit] narrows the
+   leaves {!model_admits} lets compete. *)
+let model_selection_of ~admit ~target ~static_indices ~placement_surface ~selection_input =
   let facts = target.mt_facts in
   let is_gpu = Ir.Backend_intf.binds_hardware_grid facts
   and is_cpu = Ir.Backend_intf.renders_on_host_pool facts in
@@ -77,7 +78,7 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
        sketch-seeding). An unseeded Metal incumbent (sink/split only) keeps the same candidate
        family as the plain preset. *)
     let coalesced = model_ranks_coalesced ~limits in
-    let admits p = model_admits ~coalesced ~seeding:(Lazy.force seeding_here) p in
+    let admits p = admit p && model_admits ~coalesced ~seeding:(Lazy.force seeding_here) p in
     (* gh-ocannl-1477: under seeding, a walk's threshold is the seeded plan's own sketch on the
        searched program, scored as its leaves are ({!model_seeded_anchors}), where it is below the
        incumbent: a leaf that only ties the seeded geometry never displaces the seeded plan, while
@@ -99,8 +100,8 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
               (Float.min threshold a, best)
           | None -> acc)
     in
-    (* [model_family_search] with the default as incumbent, logging its ledger; under the
-       numerics-preserving restriction, a leaf outside it is excluded before it is scheduled.
+    (* [model_family_search] with the default as incumbent, logging its ledger; a leaf [admits]
+       refuses, by the caller's word or the model's own policy, is excluded before it is scheduled.
        Returns the first leaf strictly better than [incumbent] (exact ties broken by operand loads,
        gh-ocannl-1254). *)
     let tree_search ~incumbent base_opt =
@@ -120,8 +121,7 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
       | Some (best, stats, fb) ->
           logf
             "model_default: family search: %d expanded, %d scored, %d unscored (%d rejected, %d \
-             without coverage, %d not numerics-preserving), %d fathomed (bound %s), %d refuted, %d \
-             excluded"
+             without coverage, %d not admitted), %d fathomed (bound %s), %d refuted, %d excluded"
             stats.Sspace.st_expanded stats.Sspace.st_scored stats.Sspace.st_unscored
             (!n_rejected - r0) (!n_skipped - k0) (!n_excluded - e0) stats.Sspace.st_fathomed
             (match fb with Some b -> Printf.sprintf "%.6f ms" (b *. 1e3) | None -> "n/a")
@@ -370,7 +370,7 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
                });
           logf
             "model_default: chose %s (rank %s; %d scored, %d without coverage, %d unbuildable, %d \
-             not numerics-preserving)"
+             not admitted)"
             label
             (match model_s with Some s -> Printf.sprintf "%.6f ms" (s *. 1e3) | None -> "n/a")
             !n_scored !n_skipped !n_rejected !n_excluded;
