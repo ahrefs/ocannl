@@ -102,6 +102,9 @@ export OCANNL_TOOL_FLEET_WORKER=none
 # environment is recorded by every launch and changes what the digest may
 # conclude from a log (gh-ocannl-1055); the legs that want one set it.
 unset DUNE_DIFF_COMMAND
+# The same for where dune builds (gh-ocannl-3210): the caller's build directory or root would take
+# the real-dune legs out of their fixtures; a leg that moves either one sets it.
+unset DUNE_BUILD_DIR DUNE_ROOT
 # Hermetic against the caller's backend from the first leg, not from
 # dxg_probe's first `unset`: a worker's shell pinned to hip or cuda outranks
 # the fixture configurations every backend leg resolves (gh-ocannl-1108); the

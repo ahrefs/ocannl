@@ -70,7 +70,8 @@ SRC="$HERE/promote.sh"
 command -v dune >/dev/null 2>&1 || . "$HERE/opam-env.sh"
 harness_require dune
 harness_require perl git
-
+# The caller's would send each throwaway project's builds to the caller's tree and its lock.
+unset DUNE_BUILD_DIR DUNE_ROOT
 
 # Checked, not assumed: nothing here uses `set -e`, so a `mktemp` that fails
 # would leave TMP empty and `rm -rf "$TMP"` would be handed the ROOT.

@@ -13,6 +13,8 @@
 # affected-reads: test/operations/dune arrayjit/lib/sketch_*.ml arrayjit/lib/autotune_replay.ml arrayjit/lib/autotune_search_state.ml arrayjit/lib/autotune_seeded.ml arrayjit/lib/autotune_ranking.ml arrayjit/lib/cost_model.ml --only '#evidence'
 # Usage: tools/test-merge-build-check-compile.sh [--keep] [--only REGEX] [--list-legs]
 . "$(cd "$(dirname "$0")" && pwd)/test-merge-build-check-common.sh"
+# The real-dune legs build their fixtures in place, never in the caller's tree.
+unset DUNE_BUILD_DIR DUNE_ROOT
 
 if harness_leg 'without dune on PATH the opam switch supplies it #toolchain'; then
   R=$APART run "$TMP/opambin"
