@@ -112,6 +112,8 @@ definition binds itself</a></li>
 <li><a href="#the-syntax-for-cd" id="toc-the-syntax-for-cd">The syntax
 for %cd</a>
 <ul>
+<li><a href="#operators-that-a-cd-definition-binds-itself" id="toc-operators-that-a-cd-definition-binds-itself">Operators that a
+<code>%cd</code> definition binds itself</a></li>
 <li><a href="#projection-slot-detection-by-naming-convention" id="toc-projection-slot-detection-by-naming-convention">Projection slot
 detection by naming convention</a></li>
 </ul></li>
@@ -776,6 +778,34 @@ the definition also binds <code>**.</code> outside the
 <code>open</code>, the call is left as written and OCaml resolves it. A
 name bound outside the definition is hidden, because the DSL’s operators
 are opened around the definition.</p>
+<p>The names that an expansion only stands for are the DSL’s, whatever
+is bound under them (gh-ocannl-3226): <code>++</code> applies the DSL’s
+<code>einsum1</code>, not a local function <code>einsum1</code>, and so
+do the other einsum operators with their functions, and block tensors
+such as <code>[a; b]</code> with <code>stack</code>, in
+<code>%op</code>, <code>%cd</code> and <code>%%extend_dsls</code>. An
+<code>open</code> of the <code>O</code> module of a <code>TDSL</code> or
+<code>NTDSL</code> is the one that chooses:
+<code>NTDSL.O.(x ++ &quot;i =&gt; &quot;)</code> inside <code>%op</code> is the
+operation without a gradient. Pointwise power follows the same rule:
+<code>x *. NTDSL.O.(x **. 2.0)</code> inside <code>%op</code> takes no
+gradient through the power. The PPX recognizes such an <code>open</code>
+by its spelling only. Under an alias
+(<code>module Frozen = NTDSL.O</code>, then
+<code>let open! Frozen in x ++ &quot;i =&gt; &quot;</code>) the operator is that
+of the enclosing DSL, so inside <code>%op</code> it has a gradient:
+write <code>NTDSL.O</code> in the <code>open</code>.</p>
+<p>To pass an option that an operator has no syntax for, call the
+function by its name instead of the operator. This pool passes
+<code>~nonoverlapping</code>, which is right only where the windows do
+not overlap:</p>
+<div class="sourceCode" id="cb8"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%op pool ~stride ~window_size () x =</span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> w = Shape.get_variable_ref <span class="st">&quot;w&quot;</span> <span class="kw">in</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>  Shape.set_dim w window_size;</span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a>  tropical ~nonoverlapping:(<span class="dt">Int</span>.( &gt;= ) stride window_size) ~capture_dims:[ w ]</span>
+<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;stride*o&lt;+w; w =&gt; o&quot;</span> x (stretch <span class="fl">0.0</span>)</span></code></pre></div>
+<p>Such a call passes no result label by itself: give it a
+<code>~label</code> where the name matters.</p>
 <p>An inline declaration is created outside the body of the definition,
 so its initializer cannot call an operator that the body binds:
 <code>%op</code> refuses it with an error that names the operator. A
@@ -787,31 +817,34 @@ individual assignments, separated by semicolons. The assignments,
 represented via <code>Assignments.Accum_binop</code> and
 <code>Assignments.Accum_unop</code>, are in full generality
 accumulating:</p>
-<div class="sourceCode" id="cb8"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> Assignments.t =</span>
-<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>   ...</span>
-<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>  | Accum_binop <span class="kw">of</span> {</span>
-<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a>      initialize_neutral : <span class="dt">bool</span>;</span>
-<span id="cb8-5"><a href="#cb8-5" aria-hidden="true" tabindex="-1"></a>      accum : Ops.binop;</span>
-<span id="cb8-6"><a href="#cb8-6" aria-hidden="true" tabindex="-1"></a>      op : Ops.binop;</span>
-<span id="cb8-7"><a href="#cb8-7" aria-hidden="true" tabindex="-1"></a>      lhs : Tnode.t;</span>
-<span id="cb8-8"><a href="#cb8-8" aria-hidden="true" tabindex="-1"></a>      rhs1 : buffer;</span>
-<span id="cb8-9"><a href="#cb8-9" aria-hidden="true" tabindex="-1"></a>      rhs2 : buffer;</span>
-<span id="cb8-10"><a href="#cb8-10" aria-hidden="true" tabindex="-1"></a>      projections : Indexing.projections <span class="dt">Lazy</span>.t;</span>
-<span id="cb8-11"><a href="#cb8-11" aria-hidden="true" tabindex="-1"></a>    }</span>
-<span id="cb8-12"><a href="#cb8-12" aria-hidden="true" tabindex="-1"></a>  | Accum_unop <span class="kw">of</span> {</span>
-<span id="cb8-13"><a href="#cb8-13" aria-hidden="true" tabindex="-1"></a>      initialize_neutral : <span class="dt">bool</span>;</span>
-<span id="cb8-14"><a href="#cb8-14" aria-hidden="true" tabindex="-1"></a>      accum : Ops.binop;</span>
-<span id="cb8-15"><a href="#cb8-15" aria-hidden="true" tabindex="-1"></a>      op : Ops.unop;</span>
-<span id="cb8-16"><a href="#cb8-16" aria-hidden="true" tabindex="-1"></a>      lhs : Tnode.t;</span>
-<span id="cb8-17"><a href="#cb8-17" aria-hidden="true" tabindex="-1"></a>      rhs : buffer;</span>
-<span id="cb8-18"><a href="#cb8-18" aria-hidden="true" tabindex="-1"></a>      projections : Indexing.projections <span class="dt">Lazy</span>.t;</span>
-<span id="cb8-19"><a href="#cb8-19" aria-hidden="true" tabindex="-1"></a>    }</span></code></pre></div>
+<div class="sourceCode" id="cb9"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> Assignments.t =</span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>   ...</span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>  | Accum_binop <span class="kw">of</span> {</span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>      initialize_neutral : <span class="dt">bool</span>;</span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a>      accum : Ops.binop;</span>
+<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a>      op : Ops.binop;</span>
+<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a>      lhs : Tnode.t;</span>
+<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a>      rhs1 : buffer;</span>
+<span id="cb9-9"><a href="#cb9-9" aria-hidden="true" tabindex="-1"></a>      rhs2 : buffer;</span>
+<span id="cb9-10"><a href="#cb9-10" aria-hidden="true" tabindex="-1"></a>      projections : Indexing.projections <span class="dt">Lazy</span>.t;</span>
+<span id="cb9-11"><a href="#cb9-11" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb9-12"><a href="#cb9-12" aria-hidden="true" tabindex="-1"></a>  | Accum_unop <span class="kw">of</span> {</span>
+<span id="cb9-13"><a href="#cb9-13" aria-hidden="true" tabindex="-1"></a>      initialize_neutral : <span class="dt">bool</span>;</span>
+<span id="cb9-14"><a href="#cb9-14" aria-hidden="true" tabindex="-1"></a>      accum : Ops.binop;</span>
+<span id="cb9-15"><a href="#cb9-15" aria-hidden="true" tabindex="-1"></a>      op : Ops.unop;</span>
+<span id="cb9-16"><a href="#cb9-16" aria-hidden="true" tabindex="-1"></a>      lhs : Tnode.t;</span>
+<span id="cb9-17"><a href="#cb9-17" aria-hidden="true" tabindex="-1"></a>      rhs : buffer;</span>
+<span id="cb9-18"><a href="#cb9-18" aria-hidden="true" tabindex="-1"></a>      projections : Indexing.projections <span class="dt">Lazy</span>.t;</span>
+<span id="cb9-19"><a href="#cb9-19" aria-hidden="true" tabindex="-1"></a>    }</span></code></pre></div>
 <p>For example the binary case in pseudocode:
 <code>if initialize_neutral then lhs = 0; lhs = lhs accum (rhs1 op rhs2)</code>
-(assuming the neutral element of <code>accum</code> is 0). The
-representation also has a field <code>projections</code> which
-determines which loops should be run and how the tensor nodes should be
-indexed to perform the computation.</p>
+(assuming the neutral element of <code>accum</code> is 0). The value
+does not depend on how often a cell is written: <code>x =:- w</code> is
+<code>0 - w</code> also where nothing is reduced, <code>x =:/ w</code>
+is <code>1 / w</code>, and <code>x =:|| w</code> is a truth value (0 or
+1) whatever <code>w</code> holds. The representation also has a field
+<code>projections</code> which determines which loops should be run and
+how the tensor nodes should be indexed to perform the computation.</p>
 <p>The basic <code>%cd</code> syntax for assignments has the form:
 <code>&lt;lhs&gt; &lt;asgn-op&gt; &lt;primitive-op-application[rhs1, rhs2?, rhs3?]&gt;</code>.
 See <a href="#primitive-operations">Primitive operations</a> for the
@@ -867,12 +900,12 @@ by <code>b</code> to get <code>c</code>. In <code>=:+</code>,
 computation, <code>:</code> clears-out <code>c</code> before the
 computation, <code>+</code> selects addition to accumulate the
 results.</p>
-<div class="sourceCode" id="cb9"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a>c =:+ a * b ~logic:<span class="st">&quot;@&quot;</span></span></code></pre></div>
+<div class="sourceCode" id="cb10"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a>c =:+ a * b ~logic:<span class="st">&quot;@&quot;</span></span></code></pre></div>
 <p>Compare the following two ways of updating a parameter
 <code>p</code>:</p>
-<div class="sourceCode" id="cb10"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a>p =+ learning_rate * p.grad ~logic:<span class="st">&quot;.&quot;</span></span></code></pre></div>
+<div class="sourceCode" id="cb11"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a>p =+ learning_rate * p.grad ~logic:<span class="st">&quot;.&quot;</span></span></code></pre></div>
 <p>and:</p>
-<div class="sourceCode" id="cb11"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a>p =+ learning_rate *. p.grad</span></code></pre></div>
+<div class="sourceCode" id="cb12"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a>p =+ learning_rate *. p.grad</span></code></pre></div>
 <p>In the first case, we have a binary assignment calculated pointwise.
 The resulting representation is <code>Accum_binop</code> where
 <code>accum</code> is <code>Add</code> and <code>op</code> is
@@ -889,7 +922,8 @@ will get optimized (unless configured not to).</p>
 <p><strong>Reading the lhs, and state that persists across
 runs.</strong> Only the <code>=:</code>-prefixed accumulating operators
 (<code>=:+</code>, <code>=:*</code>, <code>=:@^</code>, …) clear the lhs
-first; plain <code>=:</code> is an assignment that does not, and
+first, once, before the reduction starts, also when an operand reads the
+lhs; plain <code>=:</code> is an assignment that does not, and
 <code>=+</code>, <code>=-</code>, <code>=*</code>, … accumulate onto
 whatever the lhs holds. So an assignment whose right-hand side names its
 own lhs under <code>=:</code>, and every non-clearing accumulation,
@@ -906,6 +940,17 @@ zero</em> below), and the buffer carries the velocity from one step to
 the next. Forcing such a node virtual with
 <code>~requests:[ (tn, Require_virtual) ]</code> is refused at
 compilation.</p>
+<p>Under a clearing operator, an operand that is the lhs, or another
+<code>@|</code> view of the same row, therefore never sees the old
+contents: <code>x =:+ x * y ~logic:&quot;.&quot;</code> gives zeros. Write
+<code>x =: x * y ~logic:&quot;.&quot;</code> for a pointwise update. A position
+that the reduction has not assigned yet reads as the neutral element.
+The order in which a reduction reads and assigns positions is
+unspecified, so a read of a position that the same statement also
+assigns elsewhere, or more than once, may give the neutral element or
+what has been accumulated so far. An intermediate that an earlier
+statement computes from the lhs is a separate node, and is recomputed
+where it is read if it is inlined (see <a href="lowering_and_inlining.md#recompute-at-read-the-semantics-of-virtual-gh-617">Recompute-at-read</a>).</p>
 <p>Persistence between steps does not grant host access. To save a
 hand-written moment with <code>Checkpoint.save</code>, request
 <code>Observe</code> on its producing computation. The <a href="migration_guide.md#writing-your-own-training-functions">optimizer
@@ -926,6 +971,54 @@ constants are provided the projection directly, to make the automated
 derivation more expressive; this is supported both for literals, and
 (heuristically) for <code>!.</code> and <code>!..</code> embedding
 operators.</p>
+<h3 id="operators-that-a-cd-definition-binds-itself">Operators that a
+<code>%cd</code> definition binds itself</h3>
+<p><code>%cd</code> replaces the operators below by its own operations,
+whatever their names are bound to. If the definition binds such a name,
+<code>%cd</code> refuses the use with an error that names it
+(gh-ocannl-3227). In
+<code>let%cd f ~pow:( **. ) dst a = dst =: a **. 2.0</code>, the
+caller’s operator would otherwise be ignored without a word.</p>
+<ul>
+<li>every assignment operator: <code>=:</code>, <code>=+</code>,
+<code>=:+</code>, and the others;</li>
+<li>the <a href="#primitive-operations">primitive operation</a> that an
+assignment applies to its operands, in infix or alphabetic form:
+<code>+</code> in <code>v =: v1 + v2</code>, <code>relu</code> in
+<code>v =: relu v1</code>, and also <code>pow</code>, <code>max</code>
+or <code>id</code>;</li>
+<li>anywhere in the code that <code>%cd</code> translates,
+<code>**.</code>, <code>!.</code>, <code>!..</code> and the einsum
+operators (<code>++</code>, <code>@^^</code>, <code>+*</code>,
+<code>@^+</code>, <code>+++</code>) where their right operand reads as a
+spec;</li>
+<li><code>~~</code> in front of a <a href="#block-comments">block
+comment</a>.</li>
+</ul>
+<p><code>%op</code> calls such an operator instead (see <a href="#operators-that-the-definition-binds-itself">above</a>). In
+<code>%cd</code> most of these are not calls: they select the operation
+of an assignment, and their operands can be tensor nodes rather than
+tensors. To call your own, rename it: in
+<code>let%cd f ~power dst a = dst =: power a 2.0</code> the right-hand
+side is a tensor expression, whose result is assigned to
+<code>dst</code>. Its number is a tensor, so write
+<code>[%oc 2.0]</code> for a function that takes an OCaml float. Or
+escape the call: <code>dst =: [%oc a **. 2.0]</code>.</p>
+<p>Any other use of the name is OCaml’s to resolve, and goes to your
+own: in <code>dst =: relu (add a b)</code> the assignment applies
+<code>relu</code>, and <code>add</code> is the parameter.</p>
+<p>The binders are function parameters and the patterns of
+<code>match</code> and <code>function</code> cases, as <code>%cd</code>
+has no local <code>let</code>. After an <code>open</code> of the
+<code>O</code> module of a <code>TDSL</code> or <code>NTDSL</code>, the
+names that <code>O</code> binds are the DSL’s again:
+<code>NTDSL.O.(dst =: a **. 2.0)</code> is the DSL’s power, whatever
+<code>**.</code> is outside. <code>%cd</code> cannot see which names any
+other <code>open</code> brings in: there it still refuses the names that
+the definition binds, and takes the others for its own operators. The
+special identifiers, such as <code>v</code> and <code>t1</code>, are not
+operators: their meaning in <code>%cd</code> holds also for
+parameters.</p>
 <h3 id="projection-slot-detection-by-naming-convention">Projection slot
 detection by naming convention</h3>
 <p>In addition to the special identifiers (<code>t</code>,
@@ -1069,15 +1162,15 @@ product-space gate has one cell per (result position, reduced position)
 pair, where the equality check is single-writer and therefore exact.</p>
 <p>Example from the <code>tropical</code> operation’s gradient
 computation:</p>
-<div class="sourceCode" id="cb12"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%cd grad_asn ~t ~g ~t1 ~t2 ~projections =</span>
-<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Product-space intermediates: one cell per (output, kernel-position) pair. *)</span></span>
-<span id="cb12-3"><a href="#cb12-3" aria-hidden="true" tabindex="-1"></a>  { sum_pspace } =:@^ add (t1, t2);      <span class="co">(* the candidate value of each pair *)</span></span>
-<span id="cb12-4"><a href="#cb12-4" aria-hidden="true" tabindex="-1"></a>  { cond_pspace } =: eq (t, sum_pspace); <span class="co">(* true where the pair achieved the argmax *)</span></span>
-<span id="cb12-5"><a href="#cb12-5" aria-hidden="true" tabindex="-1"></a>  { valid_pspace } =:|| eq (t1, t1);     <span class="co">(* false only for clamped-out (padded) accesses *)</span></span>
-<span id="cb12-6"><a href="#cb12-6" aria-hidden="true" tabindex="-1"></a>  cond_pspace =&amp;&amp; valid_pspace;</span>
-<span id="cb12-7"><a href="#cb12-7" aria-hidden="true" tabindex="-1"></a>  g1 =+ where cond_pspace g <span class="dv">0</span>;           <span class="co">(* gradient flows to argmax input positions *)</span></span>
-<span id="cb12-8"><a href="#cb12-8" aria-hidden="true" tabindex="-1"></a>  g2 =+ where cond_pspace g <span class="dv">0</span>            <span class="co">(* gradient flows to argmax kernel positions *)</span></span>
-<span id="cb12-9"><a href="#cb12-9" aria-hidden="true" tabindex="-1"></a><span class="kw">in</span></span></code></pre></div>
+<div class="sourceCode" id="cb13"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%cd grad_asn ~t ~g ~t1 ~t2 ~projections =</span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a>  <span class="co">(* Product-space intermediates: one cell per (output, kernel-position) pair. *)</span></span>
+<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a>  { sum_pspace } =:@^ add (t1, t2);      <span class="co">(* the candidate value of each pair *)</span></span>
+<span id="cb13-4"><a href="#cb13-4" aria-hidden="true" tabindex="-1"></a>  { cond_pspace } =: eq (t, sum_pspace); <span class="co">(* true where the pair achieved the argmax *)</span></span>
+<span id="cb13-5"><a href="#cb13-5" aria-hidden="true" tabindex="-1"></a>  { valid_pspace } =:|| eq (t1, t1);     <span class="co">(* false only for clamped-out (padded) accesses *)</span></span>
+<span id="cb13-6"><a href="#cb13-6" aria-hidden="true" tabindex="-1"></a>  cond_pspace =&amp;&amp; valid_pspace;</span>
+<span id="cb13-7"><a href="#cb13-7" aria-hidden="true" tabindex="-1"></a>  g1 =+ where cond_pspace g <span class="dv">0</span>;           <span class="co">(* gradient flows to argmax input positions *)</span></span>
+<span id="cb13-8"><a href="#cb13-8" aria-hidden="true" tabindex="-1"></a>  g2 =+ where cond_pspace g <span class="dv">0</span>            <span class="co">(* gradient flows to argmax kernel positions *)</span></span>
+<span id="cb13-9"><a href="#cb13-9" aria-hidden="true" tabindex="-1"></a><span class="kw">in</span></span></code></pre></div>
 <p>(The initializing max-accumulation <code>=:@^</code> gives pairs
 whose <code>t1</code> access is clamped out of range by a padded window
 spec the max-neutral <code>-inf</code>; the <code>=:||</code> validity
@@ -1217,13 +1310,13 @@ created. Inline declarations are still prohibited within the right-hand
 side of assignments to discourage over-use in locations with less label
 information. Example showing two tensor nodes declared inline, both of
 them include the label of the param <code>p</code> in their labels:</p>
-<div class="sourceCode" id="cb13"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> sgd_one ~learning_rate ?(momentum = <span class="fl">0.0</span>) ?(weight_decay = <span class="fl">0.0</span>) ?(nesterov = <span class="kw">false</span>) p =</span>
-<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a>  [%cd</span>
-<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a>    { sgd_delta } =: p.grad + (!.weight_decay *. p);</span>
-<span id="cb13-4"><a href="#cb13-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">if</span> Float.(momentum &gt; <span class="fl">0.0</span>) <span class="kw">then</span> (</span>
-<span id="cb13-5"><a href="#cb13-5" aria-hidden="true" tabindex="-1"></a>      { sgd_momentum; zero_valid = <span class="kw">true</span> } =: (!.momentum *. sgd_momentum) + sgd_delta;</span>
-<span id="cb13-6"><a href="#cb13-6" aria-hidden="true" tabindex="-1"></a>      <span class="kw">if</span> nesterov <span class="kw">then</span> sgd_delta =+ !.momentum *. sgd_momentum <span class="kw">else</span> sgd_delta =: sgd_momentum);</span>
-<span id="cb13-7"><a href="#cb13-7" aria-hidden="true" tabindex="-1"></a>    p =- learning_rate *. sgd_delta]</span></code></pre></div>
+<div class="sourceCode" id="cb14"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> sgd_one ~learning_rate ?(momentum = <span class="fl">0.0</span>) ?(weight_decay = <span class="fl">0.0</span>) ?(nesterov = <span class="kw">false</span>) p =</span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>  [%cd</span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>    { sgd_delta } =: p.grad + (!.weight_decay *. p);</span>
+<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">if</span> Float.(momentum &gt; <span class="fl">0.0</span>) <span class="kw">then</span> (</span>
+<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a>      { sgd_momentum; zero_valid = <span class="kw">true</span> } =: (!.momentum *. sgd_momentum) + sgd_delta;</span>
+<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a>      <span class="kw">if</span> nesterov <span class="kw">then</span> sgd_delta =+ !.momentum *. sgd_momentum <span class="kw">else</span> sgd_delta =: sgd_momentum);</span>
+<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a>    p =- learning_rate *. sgd_delta]</span></code></pre></div>
 <p>Because the scope of an inline declaration is the whole extension
 point, <code>%cd</code> <strong>hoists inline declarations above an
 enclosing <code>match</code> or <code>if</code></strong>: the
@@ -1271,18 +1364,18 @@ until gh-ocannl-772, on the mistaken assumption that hoisting past a
 creating non-differentiable tensors, to mimic the behavior of
 <code>%op</code> but without the burden of initialization that a
 parameter would introduce:</p>
-<div class="sourceCode" id="cb14"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span>%cd mlp_result = mlp { point } <span class="kw">in</span></span>
-<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> _, result_routine =</span>
-<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a>    Train.to_routine sgd_routine.Context.context IDX.empty</span>
-<span id="cb14-4"><a href="#cb14-4" aria-hidden="true" tabindex="-1"></a>      [%cd ~~(<span class="st">&quot;mlp infer&quot;</span>; mlp_result.forward)]</span>
-<span id="cb14-5"><a href="#cb14-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">in</span></span>
-<span id="cb14-6"><a href="#cb14-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> callback (x, y) =</span>
-<span id="cb14-7"><a href="#cb14-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">(* Context-mediated value access (gh-ocannl-333): write the input on-device, then read the</span></span>
-<span id="cb14-8"><a href="#cb14-8" aria-hidden="true" tabindex="-1"></a><span class="co">       result through the context with the [At] accessors taking a [(context, tensor)] pair. *)</span></span>
-<span id="cb14-9"><a href="#cb14-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">ignore</span> (Context.set_values ctx point [| x; y |] : Context.t);</span>
-<span id="cb14-10"><a href="#cb14-10" aria-hidden="true" tabindex="-1"></a>    Train.run ctx result_routine;</span>
-<span id="cb14-11"><a href="#cb14-11" aria-hidden="true" tabindex="-1"></a>    Float.((ctx, mlp_result).@[<span class="dv">0</span>] &gt;= <span class="dv">0</span>.)</span>
-<span id="cb14-12"><a href="#cb14-12" aria-hidden="true" tabindex="-1"></a>  <span class="kw">in</span></span></code></pre></div>
+<div class="sourceCode" id="cb15"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span>%cd mlp_result = mlp { point } <span class="kw">in</span></span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> _, result_routine =</span>
+<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a>    Train.to_routine sgd_routine.Context.context IDX.empty</span>
+<span id="cb15-4"><a href="#cb15-4" aria-hidden="true" tabindex="-1"></a>      [%cd ~~(<span class="st">&quot;mlp infer&quot;</span>; mlp_result.forward)]</span>
+<span id="cb15-5"><a href="#cb15-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">in</span></span>
+<span id="cb15-6"><a href="#cb15-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> callback (x, y) =</span>
+<span id="cb15-7"><a href="#cb15-7" aria-hidden="true" tabindex="-1"></a>    <span class="co">(* Context-mediated value access (gh-ocannl-333): write the input on-device, then read the</span></span>
+<span id="cb15-8"><a href="#cb15-8" aria-hidden="true" tabindex="-1"></a><span class="co">       result through the context with the [At] accessors taking a [(context, tensor)] pair. *)</span></span>
+<span id="cb15-9"><a href="#cb15-9" aria-hidden="true" tabindex="-1"></a>    <span class="dt">ignore</span> (Context.set_values ctx point [| x; y |] : Context.t);</span>
+<span id="cb15-10"><a href="#cb15-10" aria-hidden="true" tabindex="-1"></a>    Train.run ctx result_routine;</span>
+<span id="cb15-11"><a href="#cb15-11" aria-hidden="true" tabindex="-1"></a>    Float.((ctx, mlp_result).@[<span class="dv">0</span>] &gt;= <span class="dv">0</span>.)</span>
+<span id="cb15-12"><a href="#cb15-12" aria-hidden="true" tabindex="-1"></a>  <span class="kw">in</span></span></code></pre></div>
 <p>For <code>%op</code>, the declaration is allowed anywhere. If there
 is a unit <code>()</code> parameter in the function, the scope of
 inline-declared tensors is delimited at that parameter. The tensors are
@@ -1295,7 +1388,7 @@ omitted <code>?label</code> adds nothing) to enrich their labels.
 Example showing two param tensors declared inline, with scope delimited
 by <code>()</code> and labels enriched by the <code>label</code>
 parameter:</p>
-<div class="sourceCode" id="cb15"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%op mlp_layer ~label ~hid_dim () x = relu ({ w } * x + { b; o = [ hid_dim ] })</span></code></pre></div>
+<div class="sourceCode" id="cb16"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%op mlp_layer ~label ~hid_dim () x = relu ({ w } * x + { b; o = [ hid_dim ] })</span></code></pre></div>
 <h3 id="implementation-strategy-for-the-initialization-syntax">Implementation
 strategy for the initialization syntax</h3>
 <p>To maintain the familiar concise syntax, yet allow for
@@ -1439,8 +1532,8 @@ definitions of <code>Operation.einsum</code>,
 <code>Operation.einsum1</code>, etc. You can find examples of
 <code>+*</code> and <code>++</code> behavior in the test suite <a href="../test/einsum/einsum_trivia.ml">einsum_trivia.ml</a> and in <a href="../lib/nn_blocks.ml">nn_blocks.ml</a>. A frequent use-case for
 <code>++</code> is to sum out all axes of a tensor:</p>
-<div class="sourceCode" id="cb16"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span>%op scalar_loss = (margin_loss ++ <span class="st">&quot;...|... =&gt; |-&gt;0&quot;</span>) /. !..batch_size <span class="kw">in</span></span>
-<span id="cb16-2"><a href="#cb16-2" aria-hidden="true" tabindex="-1"></a>  ...</span></code></pre></div>
+<div class="sourceCode" id="cb17"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span>%op scalar_loss = (margin_loss ++ <span class="st">&quot;...|... =&gt; |-&gt;0&quot;</span>) /. !..batch_size <span class="kw">in</span></span>
+<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a>  ...</span></code></pre></div>
 <p>where <code>(!..)</code> converts an integer into a constant tensor.
 Note the <code>|-&gt;0</code> result spec: the bare separators close the
 result’s batch and input rows, so the batch axes are reduced rather than
@@ -1632,10 +1725,9 @@ refusals quote the source (with <code>stride = 0</code>:
 <code>affine axis `0*o&lt;+k` in einsum spec &quot;stride*o&lt;+k; k =&gt; o&quot; has stride 0</code>;
 gh-ocannl-2163). Every other literal reaches Shape as written, and a
 spec held in a variable, or passed to the functions directly, is quoted
-as passed. A local function shadowing one of the named forms receives
-<code>~spec_source</code> from a runtime spec, so it takes and forwards
-<code>?spec_source</code> (<code>lib/nn_blocks.ml</code>’s
-<code>max_pool2d</code>).</li>
+as passed. A local function with the name of a named form receives
+<code>~spec_source</code> too where it is called with a literal runtime
+spec, so it must take <code>?spec_source</code>.</li>
 <li>Note the comma above: <code>*</code> and <code>+</code> select the
 multichar mode, so a spec with a stride or a window always separates its
 axes by commas,
@@ -2108,16 +2200,16 @@ and the operand need different segments. The forms are executed in
 <p><strong>N-ary einsum for multiple tensors</strong>: The einsum parser
 supports any number of RHS tensors separated by semicolons. This enables
 operations like:</p>
-<div class="sourceCode" id="cb18"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="co">(* Concatenate 3 output-axes-only tensors along the first axis *)</span></span>
-<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a>(a, b, c) ++^ <span class="st">&quot;x, ...; y, ...; z, ... =&gt; x^y^z, ...&quot;</span></span></code></pre></div>
+<div class="sourceCode" id="cb19"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="co">(* Concatenate 3 output-axes-only tensors along the first axis *)</span></span>
+<span id="cb19-2"><a href="#cb19-2" aria-hidden="true" tabindex="-1"></a>(a, b, c) ++^ <span class="st">&quot;x, ...; y, ...; z, ... =&gt; x^y^z, ...&quot;</span></span></code></pre></div>
 <p><strong>Syntax for <code>%op</code> vs <code>%cd</code></strong>: In
 the <code>%op</code> extension, use the <code>++^</code> operator for
 concatenation and block specs. For <code>%cd</code>, single-argument
 concatenation (slicing, partial updates) works with the existing
 <code>~logic:&quot;...&quot;</code> syntax:</p>
-<div class="sourceCode" id="cb19"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="co">(* Assign to prefix of target, leaving suffix unchanged *)</span></span>
-<span id="cb19-2"><a href="#cb19-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%cd update_prefix ~target ~source =</span>
-<span id="cb19-3"><a href="#cb19-3" aria-hidden="true" tabindex="-1"></a>  target =: source ~logic:<span class="st">&quot;a =&gt; a^b&quot;</span></span></code></pre></div>
+<div class="sourceCode" id="cb20"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a><span class="co">(* Assign to prefix of target, leaving suffix unchanged *)</span></span>
+<span id="cb20-2"><a href="#cb20-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%cd update_prefix ~target ~source =</span>
+<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a>  target =: source ~logic:<span class="st">&quot;a =&gt; a^b&quot;</span></span></code></pre></div>
 <p>Multi-argument syntax for <code>%cd</code> (needed for tensor
 concatenation with multiple sources) is still being designed. The
 natural choice <code>[rhs1; rhs2]</code> conflicts with the block tensor
@@ -2126,10 +2218,10 @@ syntax (implemented in <code>%op</code>).</p>
 <p>The tensor literal syntax is generalized to support block tensor
 construction: when a list, tuple, or array literal inside
 <code>%op</code> contains tensor expressions (rather than numeric
-literals), it desugars into a call to the <code>stack</code> operation
-(which composes <code>einsum1</code> unsqueeze + <code>concat</code>
-along a fresh leading axis). The result has rank = operand rank + 1
-(true stacking, a new axis).</p>
+literals), it desugars into a call to the DSL’s <code>stack</code>
+operation (which composes <code>einsum1</code> unsqueeze +
+<code>concat</code> along a fresh leading axis). The result has rank =
+operand rank + 1 (true stacking, a new axis).</p>
 <p><strong>Axis mapping by syntax form:</strong></p>
 <table>
 <colgroup>
@@ -2430,10 +2522,10 @@ device-to-device transfer.</p>
 <p>The <code>%cd</code> syntax uses the prefix operator
 <code>(~~)</code> in a semicolon sequence to introduce block
 comments:</p>
-<div class="sourceCode" id="cb20"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> Assignments.t =</span>
-<span id="cb20-2"><a href="#cb20-2" aria-hidden="true" tabindex="-1"></a>  ...</span>
-<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a>  | Block_comment <span class="kw">of</span> <span class="dt">string</span> * t</span>
-<span id="cb20-4"><a href="#cb20-4" aria-hidden="true" tabindex="-1"></a>  ...</span></code></pre></div>
+<div class="sourceCode" id="cb21"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> Assignments.t =</span>
+<span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a>  ...</span>
+<span id="cb21-3"><a href="#cb21-3" aria-hidden="true" tabindex="-1"></a>  | Block_comment <span class="kw">of</span> <span class="dt">string</span> * t</span>
+<span id="cb21-4"><a href="#cb21-4" aria-hidden="true" tabindex="-1"></a>  ...</span></code></pre></div>
 <p>Schematic example:
 <code>~~(&quot;space&quot; &quot;separated&quot; &quot;comment&quot; &quot;tensor p label:&quot; p; &lt;scope of the comment&gt;)</code>.
 The content of the comment uses application syntax, must be composed of
@@ -2555,11 +2647,11 @@ name: the result’s label is <code>binding_label</code> followed by the
 <code>label</code> parameter, where the binding’s name would have been.
 Each caller passes its own name, so its results keep the labels they had
 (gh-ocannl-2802):</p>
-<div class="sourceCode" id="cb21"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%op pool_core ~binding_label ~stride () x = ... [@@ocannl.no_scheme]</span>
-<span id="cb21-2"><a href="#cb21-2" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb21-3"><a href="#cb21-3" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%op max_pool ~stride () =</span>
-<span id="cb21-4"><a href="#cb21-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> pool = pool_core ~binding_label:[ <span class="st">&quot;max_pool&quot;</span> ] ~stride () <span class="kw">in</span></span>
-<span id="cb21-5"><a href="#cb21-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> x -&gt; pool x</span></code></pre></div>
+<div class="sourceCode" id="cb22"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%op pool_core ~binding_label ~stride () x = ... [@@ocannl.no_scheme]</span>
+<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%op max_pool ~stride () =</span>
+<span id="cb22-4"><a href="#cb22-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> pool = pool_core ~binding_label:[ <span class="st">&quot;max_pool&quot;</span> ] ~stride () <span class="kw">in</span></span>
+<span id="cb22-5"><a href="#cb22-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> x -&gt; pool x</span></code></pre></div>
 <p>Only the result’s label changes. Inline declarations never take the
 binding’s name, so a core’s <code>{ w }</code> is labelled by its
 <code>label</code> parameter alone, as in the function it came from.
@@ -2644,8 +2736,8 @@ dimensions (rarely used in <code>%op</code>)</li>
 </ul>
 <p>A very simple example from <a href="../test/operations/micrograd_demo_logging.ml">micrograd_demo:
 Micrograd README basic example</a>:</p>
-<div class="sourceCode" id="cb22"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span>%op c = { a = [ <span class="dv">-4</span> ] } + { b = [ <span class="dv">2</span> ] } <span class="kw">in</span></span>
-<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a>  ...</span></code></pre></div>
+<div class="sourceCode" id="cb23"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span>%op c = { a = [ <span class="dv">-4</span> ] } + { b = [ <span class="dv">2</span> ] } <span class="kw">in</span></span>
+<span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a>  ...</span></code></pre></div>
 <p>How does it relate to
 <code>let%op c = { a = -4 } + { b = 2 } in ...</code>? Without brackets,
 the number is used to initialize all cells of the tensor value, and
@@ -2660,36 +2752,36 @@ functions to be defined at the point of a unit <code>()</code>
 parameter. Our example
 <code>let%op mlp_layer ~label ~hid_dim () x = relu ({ w } * x + { b; o = [ hid_dim ] })</code>
 translates as:</p>
-<div class="sourceCode" id="cb23"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> mlp_layer ~label ~hid_dim () =</span>
-<span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> w = TDSL.param ~more_label:label <span class="st">&quot;w&quot;</span> () </span>
-<span id="cb23-3"><a href="#cb23-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">and</span> b = TDSL.param ~more_label:label ~output_dims:[ hid_dim ] <span class="st">&quot;b&quot;</span> () <span class="kw">in</span></span>
-<span id="cb23-4"><a href="#cb23-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> x -&gt; TDSL.O.(relu (w * x + b))</span></code></pre></div>
+<div class="sourceCode" id="cb24"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb24-1"><a href="#cb24-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> mlp_layer ~label ~hid_dim () =</span>
+<span id="cb24-2"><a href="#cb24-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> w = TDSL.param ~more_label:label <span class="st">&quot;w&quot;</span> () </span>
+<span id="cb24-3"><a href="#cb24-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">and</span> b = TDSL.param ~more_label:label ~output_dims:[ hid_dim ] <span class="st">&quot;b&quot;</span> () <span class="kw">in</span></span>
+<span id="cb24-4"><a href="#cb24-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> x -&gt; TDSL.O.(relu (w * x + b))</span></code></pre></div>
 <p>For this to work properly, when employing such network blocks, their
 params also need to be introduced at the right moment. At one point, we
 tried to do this automatically by the <code>%op</code> syntax, but that
 was confusing to use. So you need to ensure scoping manually.
 Consider:</p>
-<div class="sourceCode" id="cb24"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb24-1"><a href="#cb24-1" aria-hidden="true" tabindex="-1"></a><span class="co">(* </span><span class="al">FIXME</span><span class="co">: this is wrong! Doesn&#39;t bind the parameters at the right place. *)</span></span>
-<span id="cb24-2"><a href="#cb24-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%op three_layer_perceptron ~label ~dim1 ~dim2 ~dim3 () x =</span>
-<span id="cb24-3"><a href="#cb24-3" aria-hidden="true" tabindex="-1"></a>  mlp_layer ~label:[ <span class="st">&quot;L3&quot;</span> ] ~hid_dim:dim3 ()</span>
-<span id="cb24-4"><a href="#cb24-4" aria-hidden="true" tabindex="-1"></a>    (mlp_layer ~label:[ <span class="st">&quot;L2&quot;</span> ] ~hid_dim:dim2 ()</span>
-<span id="cb24-5"><a href="#cb24-5" aria-hidden="true" tabindex="-1"></a>       (mlp_layer ~label:[ <span class="st">&quot;L1&quot;</span> ] ~hid_dim:dim1 () x))</span></code></pre></div>
+<div class="sourceCode" id="cb25"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="co">(* </span><span class="al">FIXME</span><span class="co">: this is wrong! Doesn&#39;t bind the parameters at the right place. *)</span></span>
+<span id="cb25-2"><a href="#cb25-2" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span>%op three_layer_perceptron ~label ~dim1 ~dim2 ~dim3 () x =</span>
+<span id="cb25-3"><a href="#cb25-3" aria-hidden="true" tabindex="-1"></a>  mlp_layer ~label:[ <span class="st">&quot;L3&quot;</span> ] ~hid_dim:dim3 ()</span>
+<span id="cb25-4"><a href="#cb25-4" aria-hidden="true" tabindex="-1"></a>    (mlp_layer ~label:[ <span class="st">&quot;L2&quot;</span> ] ~hid_dim:dim2 ()</span>
+<span id="cb25-5"><a href="#cb25-5" aria-hidden="true" tabindex="-1"></a>       (mlp_layer ~label:[ <span class="st">&quot;L1&quot;</span> ] ~hid_dim:dim1 () x))</span></code></pre></div>
 <p>This example would work if we used direct inline definitions, but it
 does not work when the definitions are indirectly in the functions
 called. We need to write instead:</p>
-<div class="sourceCode" id="cb25"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> three_layer_perceptron ~label ~dim1 ~dim2 ~dim3 () =</span>
-<span id="cb25-2"><a href="#cb25-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> layer3 = mlp_layer ~label:[ <span class="st">&quot;L3&quot;</span> ] ~hid_dim:dim3 ()</span>
-<span id="cb25-3"><a href="#cb25-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">and</span> layer2 = mlp_layer ~label:[ <span class="st">&quot;L2&quot;</span> ] ~hid_dim:dim2 ()</span>
-<span id="cb25-4"><a href="#cb25-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">and</span> layer1 = mlp_layer ~label:[ <span class="st">&quot;L1&quot;</span> ] ~hid_dim:dim1 () <span class="kw">in</span></span>
-<span id="cb25-5"><a href="#cb25-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> x -&gt; layer3 (layer2 (layer1 x))</span></code></pre></div>
+<div class="sourceCode" id="cb26"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb26-1"><a href="#cb26-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> three_layer_perceptron ~label ~dim1 ~dim2 ~dim3 () =</span>
+<span id="cb26-2"><a href="#cb26-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> layer3 = mlp_layer ~label:[ <span class="st">&quot;L3&quot;</span> ] ~hid_dim:dim3 ()</span>
+<span id="cb26-3"><a href="#cb26-3" aria-hidden="true" tabindex="-1"></a>  <span class="kw">and</span> layer2 = mlp_layer ~label:[ <span class="st">&quot;L2&quot;</span> ] ~hid_dim:dim2 ()</span>
+<span id="cb26-4"><a href="#cb26-4" aria-hidden="true" tabindex="-1"></a>  <span class="kw">and</span> layer1 = mlp_layer ~label:[ <span class="st">&quot;L1&quot;</span> ] ~hid_dim:dim1 () <span class="kw">in</span></span>
+<span id="cb26-5"><a href="#cb26-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> x -&gt; layer3 (layer2 (layer1 x))</span></code></pre></div>
 <p>The manual approach naturally extends to programmatic network
 architectures:</p>
-<div class="sourceCode" id="cb26"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb26-1"><a href="#cb26-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> mlp ~label ~hid_dims () =</span>
-<span id="cb26-2"><a href="#cb26-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> layers =</span>
-<span id="cb26-3"><a href="#cb26-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">List</span>.mapi hid_dims ~f:(<span class="kw">fun</span> i hid_dim -&gt;</span>
-<span id="cb26-4"><a href="#cb26-4" aria-hidden="true" tabindex="-1"></a>        mlp_layer ~label:[ <span class="st">&quot;L&quot;</span> ^ <span class="dt">Int</span>.to_string i ] ~hid_dim ())</span>
-<span id="cb26-5"><a href="#cb26-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">in</span></span>
-<span id="cb26-6"><a href="#cb26-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> x -&gt; <span class="dt">List</span>.fold layers ~init:x ~f:(<span class="kw">fun</span> x layer -&gt; layer x)</span></code></pre></div>
+<div class="sourceCode" id="cb27"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> mlp ~label ~hid_dims () =</span>
+<span id="cb27-2"><a href="#cb27-2" aria-hidden="true" tabindex="-1"></a>  <span class="kw">let</span> layers =</span>
+<span id="cb27-3"><a href="#cb27-3" aria-hidden="true" tabindex="-1"></a>    <span class="dt">List</span>.mapi hid_dims ~f:(<span class="kw">fun</span> i hid_dim -&gt;</span>
+<span id="cb27-4"><a href="#cb27-4" aria-hidden="true" tabindex="-1"></a>        mlp_layer ~label:[ <span class="st">&quot;L&quot;</span> ^ <span class="dt">Int</span>.to_string i ] ~hid_dim ())</span>
+<span id="cb27-5"><a href="#cb27-5" aria-hidden="true" tabindex="-1"></a>  <span class="kw">in</span></span>
+<span id="cb27-6"><a href="#cb27-6" aria-hidden="true" tabindex="-1"></a>  <span class="kw">fun</span> x -&gt; <span class="dt">List</span>.fold layers ~init:x ~f:(<span class="kw">fun</span> x layer -&gt; layer x)</span></code></pre></div>
 <h3 id="automatic-shape-schemes">Automatic shape schemes</h3>
 <p>A <code>%op</code> function gets a <em>shape scheme</em>
 automatically (gh-ocannl-1751), on top of the explicit layer
@@ -2933,14 +3025,15 @@ tensor operation, but it is exposed as a unary tensor operation! To
 avoid the complexities of propagating gradient into the exponent,
 <code>Operation.pointpow</code> is implemented as a function of only one
 tensor, the exponent is a number. The <code>%cd</code> syntax uses
-<code>NTDSL.O.( **. )</code>. Pointwise power in <code>%op</code> uses
-the active DSL, unless the definition <a href="#operators-that-the-definition-binds-itself">binds
-<code>**.</code> itself</a>. In <code>%extend_dsls</code>, the NTDSL
-variant therefore produces powers without gradients. An exponent is an
-OCaml float expression, and a bare integer literal is converted to a
-float. A whole-exponent escape such as
-<code>x **. [%oc Float.of_int !n]</code> also supplies an OCaml
-float.</p>
+<code>NTDSL.O.( **. )</code>, and pointwise power in <code>%op</code>
+uses the active DSL; both follow an <code>open</code> of a DSL’s
+<code>O</code>, as the einsum operators do. A <code>%op</code>
+definition can also <a href="#operators-that-the-definition-binds-itself">bind <code>**.</code>
+itself</a>. In <code>%extend_dsls</code>, the NTDSL variant therefore
+produces powers without gradients. An exponent is an OCaml float
+expression, and a bare integer literal is converted to a float. A
+whole-exponent escape such as <code>x **. [%oc Float.of_int !n]</code>
+also supplies an OCaml float.</p>
 <h3 id="intricacies-of-the-syntax-extension-cd">Intricacies of the
 syntax extension %cd</h3>
 <p>The syntax <code>%cd</code> translator needs to accomplish more than
@@ -2999,10 +3092,10 @@ the assignments.</li>
 <h3 id="embedded-nodes">Embedded nodes</h3>
 <p>In fact, the syntax <code>%cd</code> produces
 <code>Assignments.comp</code> values:</p>
-<div class="sourceCode" id="cb28"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb28-1"><a href="#cb28-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> comp = {</span>
-<span id="cb28-2"><a href="#cb28-2" aria-hidden="true" tabindex="-1"></a>  asgns : t;</span>
-<span id="cb28-3"><a href="#cb28-3" aria-hidden="true" tabindex="-1"></a>  embedded_nodes : <span class="dt">Set</span>.M(Tnode).t;</span>
-<span id="cb28-4"><a href="#cb28-4" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<div class="sourceCode" id="cb29"><pre class="sourceCode ocaml"><code class="sourceCode ocaml"><span id="cb29-1"><a href="#cb29-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> comp = {</span>
+<span id="cb29-2"><a href="#cb29-2" aria-hidden="true" tabindex="-1"></a>  asgns : t;</span>
+<span id="cb29-3"><a href="#cb29-3" aria-hidden="true" tabindex="-1"></a>  embedded_nodes : <span class="dt">Set</span>.M(Tnode).t;</span>
+<span id="cb29-4"><a href="#cb29-4" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
 <p>The tensor nodes that are in <code>asgns</code> but not in
 <code>embedded_nodes</code>, and are on-device, must already be present
 in contexts with which the computation is linked. Such non-embedded
