@@ -722,9 +722,9 @@ files.
   their PRODUCT onto `.z`. For the GPU matmul pipelines that makes the column blocks `.x`, the row
   blocks `.y` and the batch fold `.z`; the blocktile's two `Workgroup` splits put `bn/tn` on `.x`
   and `bm/tm` on `.y`, while the mma pipeline's lone tensorization lane is `.x` alone.
-  Seeding saturates an unadvertised `max_grid_yz` to the conservative `max_grid_fold_extent`
-  (65535); the GATE does not — there, an unadvertised cap is genuinely no cap. Every GPU backend
-  advertises one. Metal did not before gh-ocannl-3155, so its seeds stopped at CUDA's 65535.
+  Seeding and the gate read an absent cap alike, as no cap (gh-ocannl-3203). So a new GPU backend
+  must state its `max_grid_yz`, as CUDA, HIP and Metal do: nothing stands in for a missing one.
+  Seeding used to put CUDA's 65535 there, which hid valid Metal seeds until gh-ocannl-3155.
   The CONV family is wired too (gh-ocannl-739): `conv_launch_geometry` describes the outer output
   `Grid` loops followed by the blocked flavor's row-block loop (the innermost grid coordinate), plus
   the tensorization lane as the sole `Workgroup` loop. Every conv leaf passes that lower-bound
