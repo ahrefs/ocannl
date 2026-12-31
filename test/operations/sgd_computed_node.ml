@@ -71,6 +71,21 @@ let classification () =
   classified "=:+ recomputes" [ reset_sum s x ] ~recomputed:[ s ];
   classified "=+ builds on the old value" [ accumulate s x ] ~recomputed:[];
   classified "=: reading itself builds on the old value" [ binary s s x ] ~recomputed:[];
+  classified "=:+ reading itself recomputes: it clears itself first"
+    [ accum ~initialize_neutral:true s (Binop { op = Mul; rhs1 = Node s; rhs2 = Node x }) ]
+    ~recomputed:[ s ];
+  classified "=:+ of a slice reading its parent, not known to be a view, may use the old value"
+    [ slice v s; accum ~initialize_neutral:true v (copy s) ]
+    ~recomputed:[];
+  classified "=:+ of a parent reading its slice, not known to be a view, may use the old value"
+    [ slice v s; reset_sum s v ]
+    ~recomputed:[];
+  classified "a clearing scatter of its own source recomputes"
+    [
+      accum ~initialize_neutral:true s
+        (Rev_sides { op = Identity; lhses = [| Some (Node s); Some (Node w) |] });
+    ]
+    ~recomputed:[ s; w ];
   classified "a fetch recomputes"
     [ Asgns.Leaf (Asgns.Fetch { array = s; fetch_op = Constant 0.; dims = lazy [||] }) ]
     ~recomputed:[ s ];
@@ -306,6 +321,194 @@ let step_before_forward_refused () =
     l
 
 (* ----- 3. Why ----- *)
+
+(* gh-ocannl-3244: an initializing accumulation reading its target's buffer through another node,
+   then a step of -0.25. It is a clear and then an accumulation, so the marked step gets the verdict
+   of the program with the clear written out, and the values are that program's too. [s] starts as
+   [[1, 2], [3, 4]]; [va] and [wa] are views of row 0, [vb] is a view by another index, and [keep] a
+   copy of row 0, which has a buffer of its own. [`Undone] steps are undone by each run, and
+   refused. [`Lasts] ones are refused too, as the check keeps one record per parent and reads a copy
+   as its parent (gh-ocannl-3265). The [`Accepted] one lasts: an earlier routine took the views, so
+   the record does not tie them to a parent, and [vb] carries the old value of [va] across the
+   clear. *)
+type clearing =
+  | Same_row
+  | Other_row
+  | Equal_index
+  | View_of_target
+  | Itself_and_copy
+  | Sibling_stepped
+  | Operand_stepped
+  | Saved_row
+  | Saved_whole
+  | Inherited_views
+
+let clear_then_step program =
+  let name, vb_row, expected =
+    match program with
+    | Same_row -> ("a cleared row reading its other view", 1, `Undone [| -0.25; -0.25; 3.; 4. |])
+    | Other_row -> ("a cleared row reading another row", 1, `Undone [| 2.75; 3.75; 3.; 4. |])
+    | Equal_index ->
+        ("a cleared row reading itself by another index", 0, `Undone [| -0.25; -0.25; 3.; 4. |])
+    | View_of_target ->
+        ("a cleared parent reading its view", 1, `Undone [| -0.25; -0.25; -0.25; -0.25 |])
+    | Itself_and_copy ->
+        ( "a cleared parent reading itself and a copy of its row",
+          1,
+          `Undone [| 1.; 2.; 0.75; 1.75 |] )
+    | Sibling_stepped ->
+        ( "a step on the row beside a cleared one",
+          1,
+          `Lasts ([| 0.; 0.; 2.75; 3.75 |], [| 0.; 0.; 2.5; 3.5 |]) )
+    | Operand_stepped ->
+        ( "a step on the row that a cleared one reads",
+          1,
+          `Lasts ([| 3.; 4.; 2.75; 3.75 |], [| 2.75; 3.75; 2.5; 3.5 |]) )
+    | Saved_row ->
+        ( "a cleared row restored from its copy",
+          1,
+          `Lasts ([| 0.75; 1.75; 3.; 4. |], [| 0.5; 1.5; 3.; 4. |]) )
+    | Saved_whole ->
+        ( "a cleared parent restored from a copy of its row",
+          1,
+          `Lasts ([| 0.75; 1.75; 0.75; 1.75 |], [| 0.5; 1.5; 0.5; 1.5 |]) )
+    | Inherited_views ->
+        ( "a cleared row restored through a view that an earlier routine took",
+          1,
+          `Accepted ([| 3.75; 5.75; 4.; 6. |], [| 7.5; 11.5; 7.75; 11.75 |]) )
+  in
+  let compile ~written_out ~marked =
+    let i, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
+    let j, bindings = IDX.get_static_symbol ~static_range:2 bindings in
+    let s = NTDSL.term ~label:[ "cs" ] ~batch_dims:[ 2 ] ~input_dims:[] ~output_dims:[ 2 ] () in
+    Tn.update_prec s.Tensor.value Ir.Ops.single;
+    (* Each forward is taken at once: a statement embeds the forward code nobody has taken yet. *)
+    let view ?(copies = false) index label =
+      let v = NTDSL.slice index ~label:[ label ] s () in
+      if copies then Tn.update_prec v.Tensor.value Ir.Ops.half;
+      (v, Train.forward v)
+    in
+    let sum target operand =
+      if written_out then [ [%cd target =: 0]; [%cd target =+ id operand] ]
+      else [ [%cd target =:+ id operand] ]
+    in
+    let sum_rows target operand =
+      if written_out then [ [%cd target =: 0]; [%cd target =+ id operand ~logic:"i => b | i"] ]
+      else [ [%cd target =:+ id operand ~logic:"i => b | i"] ]
+    in
+    let highest target operand =
+      let lowest = Float.neg_infinity in
+      if written_out then [ [%cd target =: !.lowest]; [%cd target =@^ id operand ~logic:"."] ]
+      else [ [%cd target =:@^ id operand ~logic:"."] ]
+    in
+    let takes, statements, stepped, copied =
+      match program with
+      | Same_row | Sibling_stepped ->
+          let va, take_va = view i "cva" in
+          let wa, take_wa = view i "cwa" in
+          let vb, take_vb = view j "cvb" in
+          let stepped = match program with Same_row -> va | _ -> vb in
+          ([ take_va; take_wa; take_vb ], sum va wa, stepped, None)
+      | Other_row | Equal_index | Operand_stepped ->
+          let va, take_va = view i "cva" in
+          let vb, take_vb = view j "cvb" in
+          let stepped = match program with Operand_stepped -> vb | _ -> va in
+          ([ take_va; take_vb ], sum va vb, stepped, None)
+      | View_of_target ->
+          let va, take_va = view i "cva" in
+          ([ take_va ], sum_rows s va, s, None)
+      | Itself_and_copy ->
+          let keep, take_keep = view ~copies:true i "ckeep" in
+          let vb, take_vb = view j "cvb" in
+          let sum =
+            if written_out then [ [%cd s =: 0]; [%cd s =+ s + keep ~logic:"b | i; i => b | i"] ]
+            else [ [%cd s =:+ s + keep ~logic:"b | i; i => b | i"] ]
+          in
+          ([ take_keep; take_vb ], sum, vb, Some keep)
+      | Inherited_views ->
+          let va, take_va = view i "cva" in
+          let vb, take_vb = view j "cvb" in
+          let carry = [%cd vb =+ id va] in
+          ([ take_va; take_vb ], carry :: sum va vb, va, None)
+      | Saved_row ->
+          let va, take_va = view i "cva" in
+          let wa, take_wa = view i "cwa" in
+          let keep, take_keep = view ~copies:true i "ckeep" in
+          let restore = [%cd va =@^ id keep] in
+          ([ take_va; take_wa; take_keep ], highest va wa @ [ restore ], va, Some keep)
+      | Saved_whole ->
+          let keep, take_keep = view ~copies:true i "ckeep" in
+          let restore = [%cd s =@^ id keep ~logic:"i => b | i"] in
+          ([ take_keep ], highest s s @ [ restore ], s, Some keep)
+    in
+    let step = [%cd stepped =- 0.25] in
+    let step = if marked then Asgns.persisting [ stepped.Tensor.value ] step else step in
+    let ctx = Context.set_values (Context.auto ()) s.Tensor.value [| 1.; 2.; 3.; 4. |] in
+    let compile ctx comps =
+      Context.compile ctx ~name:"clear_then_step"
+        ~requests:[ (s.Tensor.value, Materialize); (s.Tensor.value, Observe) ]
+        (Asgns.sequence comps) bindings
+    in
+    let ctx, takes =
+      match program with Inherited_views -> (fst (compile ctx takes), []) | _ -> (ctx, takes)
+    in
+    let ctx, routine = compile ctx (takes @ statements @ [ step ]) in
+    IDX.find_exn routine.Context.bindings i := 0;
+    IDX.find_exn routine.Context.bindings j := vb_row;
+    (s, copied, ctx, routine)
+  in
+  List.iter [ false; true ] ~f:(fun written_out ->
+      let name = if written_out then name ^ ", the clear written out" else name in
+      let accepted, first, second =
+        match expected with
+        | `Undone every_run -> (false, every_run, every_run)
+        | `Lasts (first, second) -> (false, first, second)
+        | `Accepted (first, second) -> (true, first, second)
+      in
+      let refused =
+        match compile ~written_out ~marked:true with
+        | _ -> false
+        | exception Utils.User_error msg -> String.is_substring msg ~substring:"gh-ocannl-2027"
+      in
+      Verdict.p
+        (name ^ ": the marked step is " ^ if accepted then "accepted" else "refused")
+        (Bool.equal refused (not accepted));
+      let s, copied, ctx, routine = compile ~written_out ~marked:false in
+      Option.iter copied ~f:(fun keep ->
+          Verdict.p
+            (name ^ ": the saved slice is a copy")
+            (Option.is_none (Context.slice_alias ctx keep.Tensor.value)));
+      let ctx = Context.run ctx routine in
+      matches (name ^ ": run 1") (values ctx s) first;
+      let ctx = Context.run ctx routine in
+      matches (name ^ ": run 2") (values ctx s) second)
+
+(* The one operand of the clearing statement that keeps the old value: a copy, taken before it. The
+   step lasts, and is accepted. *)
+let clear_from_copy () =
+  let name = "a cleared parent reading its copying slice" in
+  let i, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
+  let s = NTDSL.term ~label:[ "cs" ] ~batch_dims:[ 2 ] ~input_dims:[] ~output_dims:[ 2 ] () in
+  Tn.update_prec s.Tensor.value Ir.Ops.single;
+  let keep = NTDSL.slice i ~label:[ "ckeep" ] s () in
+  Tn.update_prec keep.Tensor.value Ir.Ops.half;
+  let take_keep = Train.forward keep in
+  let clear = [%cd s =:+ id keep ~logic:"i => b | i"] in
+  let step = Asgns.persisting [ s.Tensor.value ] [%cd s =- 0.25] in
+  let ctx = Context.set_values (Context.auto ()) s.Tensor.value [| 1.; 2.; 3.; 4. |] in
+  let ctx, routine =
+    Context.compile ctx
+      ~requests:[ (s.Tensor.value, Materialize); (s.Tensor.value, Observe) ]
+      (Asgns.sequence [ take_keep; clear; step ])
+      bindings
+  in
+  IDX.find_exn routine.Context.bindings i := 0;
+  Verdict.p (name ^ ": the slice is a copy")
+    (Option.is_none (Context.slice_alias ctx keep.Tensor.value));
+  let ctx = Context.run ctx routine in
+  matches (name ^ ": run 1") (values ctx s) [| 0.75; 1.75; 0.75; 1.75 |];
+  let ctx = Context.run ctx routine in
+  matches (name ^ ": run 2") (values ctx s) [| 0.5; 1.5; 0.5; 1.5 |]
 
 let bare_step_refused () =
   (* Bare [sgd_one] sees no loss: before gh-ocannl-2027 nothing refused it, and each run recomputed
@@ -827,6 +1030,21 @@ let () =
   plain_forward_write_refused ();
   step_before_forward_refused ();
   bare_step_refused ();
+  List.iter
+    [
+      Same_row;
+      Other_row;
+      Equal_index;
+      View_of_target;
+      Itself_and_copy;
+      Sibling_stepped;
+      Operand_stepped;
+      Saved_row;
+      Saved_whole;
+      Inherited_views;
+    ]
+    ~f:clear_then_step;
+  clear_from_copy ();
   accumulating_node ();
   statistics ();
   view_of_persistent_parent ();

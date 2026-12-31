@@ -712,7 +712,8 @@ let rec persist_storage plc tn =
    fragment [comp] owns), the recomputation [run] refuses over a persisting write's value. A node
    with no buffer in [ctx] -- virtual, [Local] -- holds nothing across runs. *)
 let record_persist_roles ctx id (comp : Asgns.comp) =
-  let persist_storage = persist_storage (placements ctx) in
+  let placements = placements ctx in
+  let persist_storage = persist_storage placements in
   let buffers nodes =
     Set.to_list (Set.map (module Tn) nodes ~f:persist_storage)
     |> List.filter_map ~f:(fun tn ->
@@ -723,7 +724,7 @@ let record_persist_roles ctx id (comp : Asgns.comp) =
   let pr_recomputes =
     buffers
       (Set.filter
-         (Set.map (module Tn) (Asgns.forward_recomputed comp) ~f:persist_storage)
+         (Set.map (module Tn) (Asgns.forward_recomputed ~placements comp) ~f:persist_storage)
          ~f:(fun tn -> Set.mem comp.Asgns.owned (tn, Asgns.Fwd)))
   in
   if not (List.is_empty pr_persists && List.is_empty pr_recomputes) then
@@ -988,8 +989,8 @@ let frontend_gate ?as_written comp =
    node it steps, a write sequenced into a forward, a step sequenced before the forward. Unlike a
    separate forward ([run]'s refusal), this one cannot have run once before the steps: it carries
    them. Decided over the whole computation, before lowering. *)
-let check_persists_kept ?name (comp : Asgns.comp) =
-  let undone = Asgns.persists_undone comp in
+let check_persists_kept ?name ~plc (comp : Asgns.comp) =
+  let undone = Asgns.persists_undone ~placements:plc comp in
   if not (Set.is_empty undone) then
     raise
     @@ Utils.User_error
@@ -1411,7 +1412,7 @@ let check_slice_buffer ~fn plc tn =
 
 let check_storage ?name ctx comp plc =
   check_no_fetch_overwrite ?name ~plc ctx comp;
-  check_persists_kept ?name comp;
+  check_persists_kept ?name ~plc comp;
   (* A write-only use may disappear before link. A placement alone produces no value. *)
   let defined =
     Asgns.fold_leaves comp.asgns

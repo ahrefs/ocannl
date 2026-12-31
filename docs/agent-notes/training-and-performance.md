@@ -70,7 +70,11 @@ files.
   of one, that a forward recomputes (`Assignments.forward_recomputed`: an ordered fold of which
   incoming values each written node is built from, so a statistic keeps its step through
   temporaries while a delay line, `y =: s; s =: x`, does not; "has a forward" would refuse a `=+`
-  node, whose step lasts). The write's intent rides on the comp (gh-ocannl-2027): `Asgns.persists`,
+  node, whose step lasts; an initializing accumulation that reads its
+  target's buffer enters the fold as a clear and then an accumulation, so it gets the verdict of
+  the program with the clear written out, gh-ocannl-3244; the buffer is asked of the resolved
+  placements, as a slice may be a copy; the record is one per parent, so some steps that last are
+  refused, gh-ocannl-3265). The write's intent rides on the comp (gh-ocannl-2027): `Asgns.persists`,
   set by `Train.sgd_one` (so `sgd_update`) and by `Asgns.persisting` for a hand-written step. Two
   refusals. `Context.compile` refuses a computation re-establishing a node it persists
   (`Asgns.persists_undone`, over the WHOLE comp, so member grouping is irrelevant and a value

@@ -116,8 +116,9 @@ The translation `Assignments.to_low_level` converts high-level operations to low
    `projections.project_rhs` with symbol substitution.
 3. **Operations**: High-level operations like `Accum_op` become loops over scalar operations.
    `Set_vec_unop` lowers to `Set_from_vec`.
-4. **Initialization**: If `initialize_neutral` is true and the projection isn't surjective+injective,
-   we initialize with the neutral element.
+4. **Initialization**: If `initialize_neutral` is true, we initialize with the neutral element,
+   unless the projection is surjective+injective and no operand reads the target's storage (slice
+   views of one parent share it).
 
 ### Symbol Freshening During Lowering
 

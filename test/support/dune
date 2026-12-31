@@ -472,6 +472,14 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; The initializing accumulation operators of %cd, for accum_neutral_store and accum_self_read.
+
+(library
+ (name initializing_ops)
+ (package neural_nets_lib)
+ (modules initializing_ops)
+ (libraries base arrayjit.ir))
+
 (library
  (name op_table_cases)
  (package neural_nets_lib)

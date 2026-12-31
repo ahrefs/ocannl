@@ -483,11 +483,16 @@ let accumulates_from_zero (comp : comp) =
 let rec slice_storage parents tn =
   Option.value_map (Map.find parents tn) ~default:tn ~f:(slice_storage parents)
 
+(* The buffer an access through [tn] reaches: a confirmed view's parent's. A slice that copies has a
+   buffer of its own. *)
+let resolved_buffer ~placements tn =
+  fst (Projection_nests.resolve_alias ~placements tn Indexing.Index_vec.empty)
+
 (* Documented in the interface. [built_from] maps a storage to the incoming values its current value
    is built from, keeping only the storages [comp] writes: nothing else can be recomputed, and it
    keeps these sets small on a large forward, whose every node is otherwise built from all its
    inputs. A write through a view is a write to its parent. *)
-let forward_recomputed (comp : comp) =
+let forward_recomputed ?(placements = Tn.Placements.empty) (comp : comp) =
   let parents =
     fold_leaves comp.asgns
       ~init:(Map.empty (module Tn))
@@ -499,7 +504,12 @@ let forward_recomputed (comp : comp) =
   in
   let storage = slice_storage parents in
   let written = Set.map (module Tn) (collect_written comp.asgns) ~f:storage in
-  let step built_from leaf =
+  let write built_from tn sources = Map.set built_from ~key:(storage tn) ~data:sources in
+  let reads_target leaf =
+    let buffers nodes = Set.map (module Tn) nodes ~f:(resolved_buffer ~placements) in
+    not (Set.are_disjoint (buffers (collect_written leaf)) (buffers (collect_value_reads leaf)))
+  in
+  let rec step built_from leaf =
     let current tn =
       let tn = storage tn in
       match Map.find built_from tn with
@@ -511,8 +521,13 @@ let forward_recomputed (comp : comp) =
       |> List.map ~f:current
       |> Set.union_list (module Tn)
     in
-    let write built_from tn sources = Map.set built_from ~key:(storage tn) ~data:sources in
     match leaf with
+    (* Its operands see the clear (gh-ocannl-3244): folded as the two statements it stands for. *)
+    | Accum_op ({ initialize_neutral = true; _ } as accum) when reads_target (Leaf leaf) ->
+        let clear built_from tn = write built_from tn no_nodes in
+        step
+          (Set.fold (collect_written (Leaf leaf)) ~init:built_from ~f:clear)
+          (Accum_op { accum with initialize_neutral = false })
     | Accum_op { initialize_neutral; accum; lhs; rhs; _ } -> (
         let keeps_old, takes_new =
           match Ops.binop_conditionality accum with
@@ -527,7 +542,7 @@ let forward_recomputed (comp : comp) =
         in
         match rhs with
         | Rev_sides { lhses; _ } ->
-            let sources = current lhs in
+            let sources = current_of [ Node lhs ] in
             Array.fold lhses ~init:built_from ~f:(fun built_from -> function
               | Some (Node tn) -> write built_from tn (accumulated tn sources)
               | None | Some (Merge_buffer _) -> built_from)
@@ -593,10 +608,12 @@ let rec construction_storage tn =
 
 (* Documented in the interface. Over the whole computation, so how its members are grouped does not
    matter. *)
-let persists_undone (comp : comp) =
+let persists_undone ?placements (comp : comp) =
   if Set.is_empty comp.persists then no_nodes
   else
-    let recomputed = Set.map (module Tn) (forward_recomputed comp) ~f:construction_storage in
+    let recomputed =
+      Set.map (module Tn) (forward_recomputed ?placements comp) ~f:construction_storage
+    in
     Set.filter comp.persists ~f:(fun tn -> Set.mem recomputed (construction_storage tn))
 
 let sequence l =
@@ -893,6 +910,22 @@ let%track4_sexp neutral_init ~placements ~static_indices ~(projections : Indexin
     in
     init_loop [] (List.zip_exn (Array.to_list projections.lhs_dims) (Array.to_list extents))
 
+(* Whether an accumulation into [target] clears it first. The clear can be dropped only where nobody
+   can tell: every cell is stored exactly once ([projections], the target's view as the written
+   side; [None] where its writes cannot be attributed), and no operand reads the target's storage,
+   which would find the old contents instead of the neutral element (gh-ocannl-3244). Two views of
+   one parent count as one storage: whether they overlap is known only at run time, and where they
+   do not, the clear changes no value. A merge buffer is storage of its own. *)
+let needs_neutral_init ~placements ~initialize_neutral ~target ~operands projections =
+  let reads_target = function
+    | Node tn -> Tn.equal (resolved_buffer ~placements tn) (resolved_buffer ~placements target)
+    | Merge_buffer _ -> false
+  in
+  initialize_neutral
+  && (Array.exists operands ~f:reads_target
+     || Option.value_map projections ~default:true ~f:(fun proj ->
+         not (Affine.is_surjective proj && Affine.is_injective proj)))
+
 let%track4_sexp loop_accum ~placements ~static_indices ~initialize_neutral ~accum ~(op : Ops.op)
     ~lhs ~rhses projections : Low_level.t =
   let projections : Indexing.projections = Lazy.force projections in
@@ -976,13 +1009,9 @@ let%track4_sexp loop_accum ~placements ~static_indices ~initialize_neutral ~accu
                result or the operand needs another one, or two at once, so the operand would never \
                be read"
               projections.debug_info.spec Tn.Debug_name.pp (Tn.debug_name lhs) unreached));
-  (* Need initialization if: initialize_neutral is true AND (not surjective OR not injective)
-
-     Not surjective: some positions never written (need init to avoid garbage)
-
-     Not injective: accumulation needed (need init for first += operation) *)
   let needs_init =
-    initialize_neutral && not (Affine.is_surjective projections && Affine.is_injective projections)
+    needs_neutral_init ~placements ~initialize_neutral ~target:lhs ~operands:rhses
+      (Some projections)
   in
   (* The padding neutral element is part of a padded tensor's identity: margins permanently hold the
      committed value (conflicting margin-touching demands are rejected at shape-inference time, and
@@ -1017,10 +1046,7 @@ let rev_target_projections ~placements ~(projections : Indexing.projections) ~lh
              compared after [resolve_alias], as [set] and [get] resolve it, so two slice-alias
              views of one parent count as one. A storage named by more than one target keeps the
              read-add-write form and its init. *)
-          let storage = function
-            | Node tn | Merge_buffer tn ->
-                fst (resolve_alias ~placements tn Indexing.Index_vec.empty)
-          in
+          let storage = function Node tn | Merge_buffer tn -> resolved_buffer ~placements tn in
           let shared =
             Array.existsi lhses ~f:(fun j buf ->
                 j <> i && Option.exists buf ~f:(fun buf -> Tn.equal (storage buf) (storage target)))
@@ -1081,15 +1107,15 @@ let%track4_sexp loop_accum_rev ~placements ~static_indices ~initialize_neutral ~
         Option.value_map proj ~default:false ~f:(fun projections ->
             can_skip_accumulation ~projections))
   in
-  let target_needs_init =
-    Array.map target_projections ~f:(fun proj ->
-        initialize_neutral
-        && Option.value_map proj ~default:true ~f:(fun proj ->
-            not (Affine.is_surjective proj && Affine.is_injective proj)))
-  in
   let target_tn_exn = function
     | Node tn -> tn
     | Merge_buffer _ -> raise @@ Utils.User_error "Rev_sides cannot write to merge buffers"
+  in
+  let target_needs_init =
+    Array.map2_exn lhses target_projections ~f:(fun buf proj ->
+        Option.exists buf ~f:(fun buf ->
+            needs_neutral_init ~placements ~initialize_neutral ~target:(target_tn_exn buf)
+              ~operands:[| Node lhs |] proj))
   in
   (* Same walker as [loop_accum], the roles swapped: the assignment's [lhs] is read at [project_lhs]
      and the [lhses] are written at their [project_rhs]. *)
@@ -1154,12 +1180,6 @@ let%track4_sexp loop_accum_rev ~placements ~static_indices ~initialize_neutral ~
         | None -> None
         | Some _ when not target_needs_init.(i) -> None
         | Some buf ->
-            let array =
-              match buf with
-              | Node tn -> tn
-              | Merge_buffer _ ->
-                  raise @@ Utils.User_error "Rev_sides cannot initialize merge buffers"
-            in
             (* The target's own view as the written side, built whether or not the selector
                attributes the target ([target_projections] drops one that mentions another segment
                of its component, or whose width-1 segment has no dimension-1 [Fixed_idx 0] axis):
@@ -1172,7 +1192,7 @@ let%track4_sexp loop_accum_rev ~placements ~static_indices ~initialize_neutral ~
                 project_lhs = projections.project_rhs.(i);
               }
             in
-            Some (neutral_init ~placements ~static_indices ~projections array accum))
+            Some (neutral_init ~placements ~static_indices ~projections (target_tn_exn buf) accum))
     |> Array.to_list
   in
   if List.is_empty init_ops then for_loops_with_resets

@@ -271,7 +271,7 @@ val accumulates_from_zero : comp -> Set.M(Tnode).t
     lost it. Neither is a node something reads before accumulating into it, or that its own
     right-hand side reads. *)
 
-val forward_recomputed : comp -> Set.M(Tnode).t
+val forward_recomputed : ?placements:Tnode.Placements.open_ -> comp -> Set.M(Tnode).t
 (** The nodes [comp] re-establishes without using the value they had (gh-ocannl-1998): a node it
     writes whose resulting value is not built from its incoming value, directly or through the nodes
     it wrote on the way. Forward code that recomputes a node, or fetches one, is what this tells
@@ -282,8 +282,18 @@ val forward_recomputed : comp -> Set.M(Tnode).t
     assignments are not simplified, so [s =: s *. 0] does use [s]. Every write counts as covering
     its node, as whether a projection does cannot be asked before shapes settle.
 
+    An initializing accumulation with an operand in its target's buffer is folded as a clear and
+    then an accumulation, so it gets the verdict of the program that writes the clear as a statement
+    ([va =: 0], then [va =+ ...]), imprecision included: a write through a view counts as one of the
+    whole parent, which hides that other rows, or a copy, keep the old value (gh-ocannl-3265). A
+    slice that copies has a buffer of its own: where no other operand is in the target's, reading it
+    uses the old value. Views are recognized with [placements]; without them (the default) only the
+    target itself is known to be in its buffer.
+
     A [Slice] counts exactly when its parent does, the view being taken as an alias of it; whether
-    it is one is {!forward_fetched}'s question, for a caller with settled shapes.
+    it is one is {!forward_fetched}'s question, for a caller with settled shapes. A slice that
+    copies is taken so too: a read of it counts as a read of the parent's current value, though it
+    holds the value from when it was taken (gh-ocannl-3265).
 
     Nothing here asks who owns a write, so a gradient's zeroing or a parameter's initializer in
     [comp] counts. [Context] asks it of each compiled routine, keeping the nodes whose [Fwd]
@@ -297,7 +307,7 @@ val sequence : comp list -> comp
     fragment, when two members own the same fragment (gh-ocannl-1746): [owned] is a set, so the copy
     would otherwise run twice unseen -- for a backprop fragment, a double-counted gradient. *)
 
-val persists_undone : comp -> Set.M(Tnode).t
+val persists_undone : ?placements:Tnode.Placements.open_ -> comp -> Set.M(Tnode).t
 (** The nodes in [comp]'s {!field-persists} that [comp] itself re-establishes without reading them
     ({!forward_recomputed}, a view counting as its parent): every run of [comp] undoes the previous
     run's persisting write, or this run's own, whichever order its code takes. [Context.compile]

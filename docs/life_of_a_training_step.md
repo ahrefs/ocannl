@@ -358,8 +358,8 @@ of nested `For_loop`s over scalar `Set`/`Get` operations (the full grammar is at
    `initialize_neutral` holds *and* the projection is provably injective
    (`Affine.is_injective`), in which case there is nothing to accumulate with and the
    read-modify-write collapses to a plain store;
-3. if `initialize_neutral` is set and the projection isn't surjective-and-injective, a
-   `Zero_out` (or neutral-element fill) precedes the nest;
+3. if `initialize_neutral` is set and the projection isn't surjective-and-injective, or an
+   operand reads the target, a `Zero_out` (or neutral-element fill) precedes the nest;
 4. concatenation axes (`Concat` indices, from `Block`/`Rev_sides` assignments) are
    eliminated here, by emitting one loop nest per component in sequence.
 

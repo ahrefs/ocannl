@@ -2,6 +2,10 @@ classified: =: from another node recomputes: true
 classified: =:+ recomputes: true
 classified: =+ builds on the old value: true
 classified: =: reading itself builds on the old value: true
+classified: =:+ reading itself recomputes: it clears itself first: true
+classified: =:+ of a slice reading its parent, not known to be a view, may use the old value: true
+classified: =:+ of a parent reading its slice, not known to be a view, may use the old value: true
+classified: a clearing scatter of its own source recomputes: true
 classified: a fetch recomputes: true
 classified: a read after the write uses the new value: true
 classified: reset, then accumulate: true
@@ -63,6 +67,75 @@ a marked hand-written step on a computed node: refused at compile: true
 a marked hand-written step on a computed node: the refusal names hm: true
 a marked hand-written step on a computed node: the refusal names gh-ocannl-2027: true
 a marked hand-written step on a computed node: the refusal names Operation.init: true
+a cleared row reading its other view: the marked step is refused: true
+a cleared row reading its other view: run 1: true
+a cleared row reading its other view: run 2: true
+a cleared row reading its other view, the clear written out: the marked step is refused: true
+a cleared row reading its other view, the clear written out: run 1: true
+a cleared row reading its other view, the clear written out: run 2: true
+a cleared row reading another row: the marked step is refused: true
+a cleared row reading another row: run 1: true
+a cleared row reading another row: run 2: true
+a cleared row reading another row, the clear written out: the marked step is refused: true
+a cleared row reading another row, the clear written out: run 1: true
+a cleared row reading another row, the clear written out: run 2: true
+a cleared row reading itself by another index: the marked step is refused: true
+a cleared row reading itself by another index: run 1: true
+a cleared row reading itself by another index: run 2: true
+a cleared row reading itself by another index, the clear written out: the marked step is refused: true
+a cleared row reading itself by another index, the clear written out: run 1: true
+a cleared row reading itself by another index, the clear written out: run 2: true
+a cleared parent reading its view: the marked step is refused: true
+a cleared parent reading its view: run 1: true
+a cleared parent reading its view: run 2: true
+a cleared parent reading its view, the clear written out: the marked step is refused: true
+a cleared parent reading its view, the clear written out: run 1: true
+a cleared parent reading its view, the clear written out: run 2: true
+a cleared parent reading itself and a copy of its row: the marked step is refused: true
+a cleared parent reading itself and a copy of its row: the saved slice is a copy: true
+a cleared parent reading itself and a copy of its row: run 1: true
+a cleared parent reading itself and a copy of its row: run 2: true
+a cleared parent reading itself and a copy of its row, the clear written out: the marked step is refused: true
+a cleared parent reading itself and a copy of its row, the clear written out: the saved slice is a copy: true
+a cleared parent reading itself and a copy of its row, the clear written out: run 1: true
+a cleared parent reading itself and a copy of its row, the clear written out: run 2: true
+a step on the row beside a cleared one: the marked step is refused: true
+a step on the row beside a cleared one: run 1: true
+a step on the row beside a cleared one: run 2: true
+a step on the row beside a cleared one, the clear written out: the marked step is refused: true
+a step on the row beside a cleared one, the clear written out: run 1: true
+a step on the row beside a cleared one, the clear written out: run 2: true
+a step on the row that a cleared one reads: the marked step is refused: true
+a step on the row that a cleared one reads: run 1: true
+a step on the row that a cleared one reads: run 2: true
+a step on the row that a cleared one reads, the clear written out: the marked step is refused: true
+a step on the row that a cleared one reads, the clear written out: run 1: true
+a step on the row that a cleared one reads, the clear written out: run 2: true
+a cleared row restored from its copy: the marked step is refused: true
+a cleared row restored from its copy: the saved slice is a copy: true
+a cleared row restored from its copy: run 1: true
+a cleared row restored from its copy: run 2: true
+a cleared row restored from its copy, the clear written out: the marked step is refused: true
+a cleared row restored from its copy, the clear written out: the saved slice is a copy: true
+a cleared row restored from its copy, the clear written out: run 1: true
+a cleared row restored from its copy, the clear written out: run 2: true
+a cleared parent restored from a copy of its row: the marked step is refused: true
+a cleared parent restored from a copy of its row: the saved slice is a copy: true
+a cleared parent restored from a copy of its row: run 1: true
+a cleared parent restored from a copy of its row: run 2: true
+a cleared parent restored from a copy of its row, the clear written out: the marked step is refused: true
+a cleared parent restored from a copy of its row, the clear written out: the saved slice is a copy: true
+a cleared parent restored from a copy of its row, the clear written out: run 1: true
+a cleared parent restored from a copy of its row, the clear written out: run 2: true
+a cleared row restored through a view that an earlier routine took: the marked step is accepted: true
+a cleared row restored through a view that an earlier routine took: run 1: true
+a cleared row restored through a view that an earlier routine took: run 2: true
+a cleared row restored through a view that an earlier routine took, the clear written out: the marked step is accepted: true
+a cleared row restored through a view that an earlier routine took, the clear written out: run 1: true
+a cleared row restored through a view that an earlier routine took, the clear written out: run 2: true
+a cleared parent reading its copying slice: the slice is a copy: true
+a cleared parent reading its copying slice: run 1: true
+a cleared parent reading its copying slice: run 2: true
 a node the forward accumulates into: accepted: true
 a node the forward accumulates into: run 1: true
 a node the forward accumulates into: run 2: true
