@@ -43,6 +43,9 @@
 # and several leaders polled in one pass. How a process reaper other than init treats an already
 # dead grandchild is not tested.
 #
+# Leg 12: a `git rev-parse` that fails to name a git directory is seen, also by Bash 3.2
+# (gh-ocannl-3255).
+#
 # It needs git, dune, ocamlc and perl; without them every leg is a counted skip.
 
 set -u
@@ -1495,5 +1498,28 @@ leg11() {
   untouched
 }
 harness_leg_run '11: --base-only skips head-only ADDED tests while keeping them visible, still fails REMOVED/DIFFERS, and refuses empty BASE' leg11
+
+leg12() {
+  fixture || return
+  local stub="$TMP/stub-git" bystander="$R/.git/worktrees/bystander"
+  mkdir -p "$stub/nogit" "$stub/noadmin" "$bystander"
+  printf '#!/bin/sh\ncase " $* " in *" --git-common-dir "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$stub/nogit/git"
+  printf '#!/bin/sh\ncase " $* " in *" --absolute-git-dir "* | *" worktree remove "*) exit 1 ;; esac\nexec "%s" "$@"\n' \
+    "$(command -v git)" >"$stub/noadmin/git"
+  chmod +x "$stub"/*/git
+  PATH="$stub/nogit:$PATH" run broken broken
+  expect_rc "a repository whose git directory cannot be read" 2 "cannot find $(cd "$R" && pwd -P)'s git directory"
+  # Run from inside another worktree's registration: the current directory, taken for the
+  # unreadable one of this run's worktree, would be removed as its registration.
+  rc=$(cd "$bystander" && PATH="$stub/noadmin:$PATH" run broken broken && echo "$rc")
+  expect_rc "a worktree whose git directory cannot be read" 2 "dune failed to build the scripted tuner tests"
+  if [ -d "$bystander" ]; then report 0 "the registration the caller stands in is kept"
+  else report 1 "the registration the caller stands in is kept" "removed: $bystander"
+  fi
+  # The run's own registration stays, for git to prune: nothing names it.
+  git -C "$R" worktree prune
+  untouched
+}
+harness_leg_run '12: a git directory git cannot name is refused, and is never taken for the current directory' leg12
 
 finish

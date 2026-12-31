@@ -122,8 +122,9 @@ echo "=== OCANNL environment ==="
 canon_dir() { (cd "$1" 2>/dev/null && pwd -P) || true; }
 common_dir() { # common_dir TOPLEVEL -> its git common dir, physical, or nothing
   # Asked from the toplevel, where every git's relative answer means the same.
-  (cd "$1" 2>/dev/null && cd "$(git rev-parse --git-common-dir 2>/dev/null)" 2>/dev/null \
-     && pwd -P) || true
+  # `dir=$(...) &&`, not `cd "$(...)"`: Bash 3.2 takes `cd ""` as a success.
+  (cd "$1" 2>/dev/null && dir="$(git rev-parse --git-common-dir 2>/dev/null)" \
+     && cd "$dir" 2>/dev/null && pwd -P) || true
 }
 self_top="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd || true)"
 wt_top="$(git -C "${self_top:-.}" rev-parse --show-toplevel 2>/dev/null || true)"

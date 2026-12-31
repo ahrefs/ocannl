@@ -347,7 +347,9 @@ else
   scratch=/tmp
 fi
 tmp= wt= wt_added=0 wt_admin=
-git_common=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)" && pwd -P) || die "cannot find $repo's git directory"
+# `dir=$(...) &&`, not `cd "$(...)"`: Bash 3.2 takes `cd ""` as a success, so a failing
+# rev-parse would name the current directory.
+git_common=$(cd "$repo" && dir=$(git rev-parse --git-common-dir) && cd "$dir" && pwd -P) || die "cannot find $repo's git directory"
 remove_tree() {
   [ "$wt_added" = 1 ] || return 0
   wt_added=0
@@ -601,7 +603,7 @@ build() {
   wt_added=1 wt_admin=
   git -C "$repo" -c core.hooksPath=/dev/null worktree add --detach --quiet "$wt" "$sha" \
     >"$tmp/log" 2>&1 || { cat "$tmp/log" >&2; die "$role: cannot check $sha out in a worktree"; }
-  wt_admin=$(cd "$(git -C "$wt" rev-parse --absolute-git-dir)" && pwd -P) 2>/dev/null || wt_admin=
+  wt_admin=$(dir=$(git -C "$wt" rev-parse --absolute-git-dir) && cd "$dir" && pwd -P) 2>/dev/null || wt_admin=
   : >"$out/$role.status"
   for mode in $modes; do
     bdir=$wt/_build_$mode
