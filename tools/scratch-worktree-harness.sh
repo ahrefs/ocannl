@@ -103,7 +103,8 @@ scratch_worktree_leg() { # ARG...: arguments that take the subject to its first 
   git -C "$R" worktree prune
   untouched
   # An absolute TMPDIR is the filesystem's to read: `..` after a symbolic link leaves the link's target.
-  mkdir -p "$TMP/target/below" "$TMP/target/beside" && ln -s target/below "$TMP/link"
+  # The shell reads it as $TMP/beside, and where that is absent as the filesystem does.
+  mkdir -p "$TMP/target/below" "$TMP/target/beside" "$TMP/beside" && ln -s target/below "$TMP/link"
   if [ -L "$TMP/link" ]; then
     scratch_worktree_run dune "$TMP/link/../beside" "$@"
     expect_rc "a SIGTERM during a build under a TMPDIR through a symbolic link" 143
