@@ -5331,6 +5331,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     token, `affected --harness-census [MEMBER]` prints one tab-separated line per reached path
     (`MEMBER PATH STEP FILE:LINE TOKEN OWNERS`), sorted: diff it before and after a reader change,
     and read an OWNERS above 1 as a tie the rule kept.
+    Nearly all of an `affected --harnesses` call is the parse of the members' text, so a leg with
+    many questions asks them in one call (gh-ocannl-3283): `affected --harnesses --each --files P...
+    --files Q...` leads each line of the Nth set's answer with `N` and a tab. A set naming a path
+    the tree lacks costs about a second more, since the names in the text are then resolved again.
+    In `tools/test-affected-tests-common.sh`, `rask PATH...` adds a question, `rask_all` asks them
+    and `ranswer PATH...` reads one answer.
     Shell fixture and heredoc literals no longer count as reaches (gh-ocannl-2380; closed allowlist
     in `tools/affected-tests.sh`'s header): unpiped `cat`/`tee` data heredoc bodies (`<<'EOF'`,
     `<<EOF`, `<<-`; never `<<<` here-strings), literal arguments of unpiped top-level `echo` and

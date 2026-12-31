@@ -375,7 +375,7 @@ harness_reader_completed() { # QUERY: both harness queries have their own closin
   local summary
   summary=$(tail -n 1 "$err")
   case $1 in
-    --harnesses) [[ $summary =~ ^affected:\ [0-9]+\ harness\ command\(s\)\ from\ [0-9]+\ changed\ path\(s\)$ ]] ;;
+    --harnesses) [[ $summary =~ ^([0-9]+$'\t')?affected:\ [0-9]+\ harness\ command\(s\)\ from\ [0-9]+\ changed\ path\(s\)$ ]] ;;
     --harness-census) [[ $summary =~ ^affected:\ harness\ census:\ [0-9]+\ line\(s\)\ over\ [0-9]+\ member\(s\)$ ]] ;;
     *) return 1 ;;
   esac
@@ -643,9 +643,32 @@ hc_restore() { cp "$TMP/test-c.sh.orig" "$hrepo/tools/test-c.sh"; }
 # CI reds, the scan-case tables and stubs (gh-ocannl-1584), and the ppx the
 # type check's #project legs expand through.
 root=$(cd "$HERE/.." && pwd)
-raffected() { # ARGS... -> $out, $err, $rc, over this repository
-  rc=0
-  (cd "$TMP" && PATH=$TMP/nodune:$PATH "$root/tools/affected-tests.sh" --harnesses "$@") >"$out" 2>"$err" || rc=$?
+# Reading the members takes seconds, so a leg names all its questions first
+# (rask) and they are asked in one call (gh-ocannl-3283).
+rasks=() rask_args=() rask_rc=
+rask() { # PATH...: one question, what a change of these paths reaches
+  rasks+=("$*")
+  rask_args+=(--files "$@")
+}
+rask_all() {
+  rask_rc=0
+  rm -f "$TMP/dune-called"
+  (cd "$TMP" && PATH=$TMP/nodune:$PATH "$root/tools/affected-tests.sh" --harnesses --each "${rask_args[@]}") \
+    >"$TMP/rask.out" 2>"$TMP/rask.err" || rask_rc=$?
+}
+ranswer() { # PATH... -> $out, $err, $rc: the answer to that question; one never asked fails its checks
+  local i n=
+  for i in "${!rasks[@]}"; do [ "${rasks[i]}" != "$*" ] || n=$((i + 1)); done
+  rc=$rask_rc
+  if [ -n "$n" ] && [ "$rc" = 0 ]; then
+    sed -n "s/^$n"$'\t'"//p" "$TMP/rask.out" >"$out"
+    sed -n "s/^$n"$'\t'"//p" "$TMP/rask.err" >"$err"
+    # A question the call left out has no closing summary, whatever its paths reach.
+    harness_reader_completed --harnesses || rc='no answer'
+  else
+    : >"$out"
+    if [ -n "$n" ]; then cp "$TMP/rask.err" "$err"; else rc='never asked'; : >"$err"; fi
+  fi
 }
 rhas() { # LABEL LINE: stdout carries exactly that line, exit 0, no warning
   if [ "$rc" = 0 ] && grep -qxF -- "$2" "$out" && ! grep -q '^affected: warning:' "$err"; then report 0 "$1"

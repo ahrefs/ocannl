@@ -21,40 +21,6 @@ harness_require python3
 harness_fixture
 
 if harness_leg 'harness legs of this repository'; then
-  # Spelled in two parts: the leg reads the member's text, not the runner's.
-  raffected --files tools/test-run''.sh
-  rhas 'tools/test-run''.sh reaches a member of its harness whole' tools/test-test-run-bisect.sh
-  raffected --files benchmarks/fixture_digest.py
-  rhas 'benchmarks/fixture_digest.py reaches the harness probing it' benchmarks/test-check-box.sh
-  raffected --files tools/typecheck-scan-cases.sh
-  rhas 'the scan-case type check reaches its harness whole' tools/test-typecheck-scan-cases.sh
-  # Two owners of one basename (gh-ocannl-2342), spelled in two parts so this
-  # harness's own text names neither: the driver harness copies the one beside
-  # it (`$here/NAME`), never the summary's golden test of the same name.
-  gs=gh1133_summary'.py'
-  raffected --files "benchmarks/$gs"
-  rhas "benchmarks/$gs reaches the harness copying it" benchmarks/test-gh1133-cells.sh
-  raffected --files "test/operations/$gs"
-  if [ "$rc" = 0 ] && ! grep -qxF benchmarks/test-gh1133-cells.sh "$out"; then
-    report 0 "test/operations/$gs, its namesake, does not"
-  else report 1 "test/operations/$gs, its namesake, does not" "exit $rc; got [$(tr '\n' '|' <"$out")]"; fi
-  # The tables --stubbed checks, found as tools/typecheck-scan-cases.sh finds
-  # them: each companion under scan_case_stubs names its table beside it.
-  n=0
-  for stub in "$root"/test/operations/scan_case_stubs/*; do
-    [ -f "$stub" ] || continue
-    rel=${stub#"$root"/} name=${stub##*/}
-    n=$((n + 1))
-    raffected --files "$rel"
-    printf '%s\n' "tools/${0##*/} --only '^harness legs of this repository\$'" \
-      "tools/test-typecheck-scan-cases.sh --only '^(1|10):'" >"$TMP/want"
-    if [ "$rc" = 0 ] && cmp -s "$TMP/want" "$out"; then
-      report 0 "the stub $name reaches the legs over the repository tables and this leg, and nothing else"
-    else report 1 "the stub $name reaches the legs over the repository tables and this leg, and nothing else" "exit $rc; [$(tr '\n' '|' <"$out")]"; fi
-    raffected --files "test/operations/${name%.*}.ml"
-    rhas "its table ${name%.*}.ml reaches those legs" "tools/test-typecheck-scan-cases.sh --only '^(1|10):'"
-  done
-  [ "$n" -ge 1 ] || report 1 'the repository has stubbed scan-case tables' 'none under test/operations/scan_case_stubs'
   # The ppx the #project legs expand their arms through, every module of its
   # stanza: read from there, since a module path spelled here would reach this
   # harness too, and a ppx module outside the declaration's glob must show.
@@ -73,8 +39,54 @@ if not modules or not all(re.fullmatch(r"[a-z][a-zA-Z0-9_]*", m) for m in module
 print(*modules)
 PY
   ) || { report 1 'tensor/dune lists the ppx modules' 'cannot read ppx_ocannl modules'; ppx_modules=; }
+  # Two owners of one basename (gh-ocannl-2342), spelled in two parts so this
+  # harness's own text names neither: the driver harness copies the one beside
+  # it (`$here/NAME`), never the summary's golden test of the same name.
+  gs=gh1133_summary'.py'
+  # The tables --stubbed checks, found as tools/typecheck-scan-cases.sh finds
+  # them: each companion under scan_case_stubs names its table beside it.
+  stubs=()
+  for stub in "$root"/test/operations/scan_case_stubs/*; do
+    [ ! -f "$stub" ] || stubs+=("${stub##*/}")
+  done
+  # Every question of this leg, asked in one call.
+  # Spelled in two parts: the leg reads the member's text, not the runner's.
+  rask tools/test-run''.sh
+  rask benchmarks/fixture_digest.py
+  rask tools/typecheck-scan-cases.sh
+  rask "benchmarks/$gs"
+  rask "test/operations/$gs"
+  for name in ${stubs[@]+"${stubs[@]}"}; do
+    rask "test/operations/scan_case_stubs/$name"
+    rask "test/operations/${name%.*}.ml"
+  done
+  for m in $ppx_modules; do rask "tensor/$m.ml"; done
+  rask_all
+  ranswer tools/test-run''.sh
+  rhas 'tools/test-run''.sh reaches a member of its harness whole' tools/test-test-run-bisect.sh
+  ranswer benchmarks/fixture_digest.py
+  rhas 'benchmarks/fixture_digest.py reaches the harness probing it' benchmarks/test-check-box.sh
+  ranswer tools/typecheck-scan-cases.sh
+  rhas 'the scan-case type check reaches its harness whole' tools/test-typecheck-scan-cases.sh
+  ranswer "benchmarks/$gs"
+  rhas "benchmarks/$gs reaches the harness copying it" benchmarks/test-gh1133-cells.sh
+  ranswer "test/operations/$gs"
+  if [ "$rc" = 0 ] && ! grep -qxF benchmarks/test-gh1133-cells.sh "$out"; then
+    report 0 "test/operations/$gs, its namesake, does not"
+  else report 1 "test/operations/$gs, its namesake, does not" "exit $rc; got [$(tr '\n' '|' <"$out")]"; fi
+  for name in ${stubs[@]+"${stubs[@]}"}; do
+    ranswer "test/operations/scan_case_stubs/$name"
+    printf '%s\n' "tools/${0##*/} --only '^harness legs of this repository\$'" \
+      "tools/test-typecheck-scan-cases.sh --only '^(1|10):'" >"$TMP/want"
+    if [ "$rc" = 0 ] && cmp -s "$TMP/want" "$out"; then
+      report 0 "the stub $name reaches the legs over the repository tables and this leg, and nothing else"
+    else report 1 "the stub $name reaches the legs over the repository tables and this leg, and nothing else" "exit $rc; [$(tr '\n' '|' <"$out")]"; fi
+    ranswer "test/operations/${name%.*}.ml"
+    rhas "its table ${name%.*}.ml reaches those legs" "tools/test-typecheck-scan-cases.sh --only '^(1|10):'"
+  done
+  [ ${#stubs[@]} -ge 1 ] || report 1 'the repository has stubbed scan-case tables' 'none under test/operations/scan_case_stubs'
   for m in $ppx_modules; do
-    raffected --files "tensor/$m.ml"
+    ranswer "tensor/$m.ml"
     rhas "the ppx module $m reaches the #project legs" "tools/test-typecheck-scan-cases.sh --only '^(10|11|16):'"
   done
   # The legs that selector picks are exactly the ones over the repository's
