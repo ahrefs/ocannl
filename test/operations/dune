@@ -6227,12 +6227,20 @@
   codegen_text_inventory.filelist
   codegen_text_inventory.cc.targets
   codegen_text_inventory.cc.slow.targets
+  codegen_text_inventory.cc.text.targets
+  codegen_text_inventory.cc.text.slow.targets
   codegen_text_inventory.cuda.targets
   codegen_text_inventory.cuda.slow.targets
+  codegen_text_inventory.cuda.text.targets
+  codegen_text_inventory.cuda.text.slow.targets
   codegen_text_inventory.hip.targets
   codegen_text_inventory.hip.slow.targets
+  codegen_text_inventory.hip.text.targets
+  codegen_text_inventory.hip.text.slow.targets
   codegen_text_inventory.metal.targets
-  codegen_text_inventory.metal.slow.targets)
+  codegen_text_inventory.metal.slow.targets
+  codegen_text_inventory.metal.text.targets
+  codegen_text_inventory.metal.text.slow.targets)
  (package neural_nets_lib)
  (deps
   (alias runtest-env_spelling_gate)

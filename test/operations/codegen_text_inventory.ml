@@ -116,6 +116,12 @@
     destination paths from the inventory inputs or command line. Each regular file points to its
     slow companion and to the logging aggregate. Hand-run [manual-] aliases belong to neither file.
 
+    Each backend has a second pair under [.text] without the kernel-execution routes
+    (gh-ocannl-3192), for a change to the generator alone that is shown to leave the emitted text
+    identical: a kernel compiled and launched as before from the same text behaves as before. An
+    alias that also pins text or calls the compiler stays, whatever kernels it executes. The scan
+    checks neither condition.
+
     {1 Pins one file away}
 
     A test can pin emitted text through a [test/support] helper that tests the text it is handed:
@@ -205,6 +211,14 @@ let backend_targets ~eligible ~backend ~text_routes ~kernel_aliases ~compiler_al
   in
   sort_aliases (text_aliases @ kernel_aliases @ compiler_aliases)
   |> List.filter ~f:(eligible ~backend)
+
+(** The alias list of each pair of targets files a backend gets, by the part of the file name after
+    the backend's. *)
+let target_lists ~eligible ~backend ~text_routes ~kernel_aliases ~compiler_aliases =
+  let select kernel_aliases =
+    backend_targets ~eligible ~backend ~text_routes ~kernel_aliases ~compiler_aliases
+  in
+  [ ("", select kernel_aliases); (".text", select []) ]
 
 let split_targets aliases =
   let manual, automated = List.partition_tf aliases ~f:is_manual_alias in
@@ -818,13 +832,14 @@ let refusal_control ~wrapper ~entry_cmis =
       ("metal", [ "runtest-metal_only" ]);
     ]
   in
-  let targets =
+  let target_lists =
     List.map cases ~f:(fun (backend, specific) ->
         let selected =
-          backend_targets ~eligible ~backend ~text_routes
+          target_lists ~eligible ~backend ~text_routes
             ~kernel_aliases:
               [
                 "@t/runtest-kernel";
+                "@t/runtest-plain";
                 "@t/runtest-cc_only";
                 "@t/runtest-shared";
                 "@t/runtest-neutral";
@@ -853,6 +868,10 @@ let refusal_control ~wrapper ~entry_cmis =
         in
         (selected, expected))
   in
+  let targets =
+    List.map target_lists ~f:(fun (selected, expected) ->
+        (List.Assoc.find_exn selected "" ~equal:String.equal, expected))
+  in
   Verdict.p_all "backend targets follow test producers and deduplicate the route union" targets
     ~f:(fun (selected, expected) -> List.equal String.equal selected expected);
   Verdict.p_all
@@ -870,6 +889,17 @@ let refusal_control ~wrapper ~entry_cmis =
       && List.equal String.equal
            (List.sort ~compare:String.compare (regular @ slow))
            (List.filter selected ~f:(Fn.non is_manual_alias)));
+  (* [runtest-plain] and [runtest-shared] are kernel routes too, and stay for their other route. *)
+  let kernel_only =
+    List.map
+      [ "runtest-kernel"; "runtest-cc_only"; "runtest-neutral"; "slow-kernel"; "manual-kernel" ]
+      ~f:(Rerun.at "t")
+  in
+  Verdict.p_all "text targets drop the aliases only a kernel-execution route names, and no other"
+    target_lists ~f:(fun (selected, expected) ->
+      List.equal String.equal
+        (List.Assoc.find_exn selected ".text" ~equal:String.equal)
+        (List.filter expected ~f:(fun alias -> not (List.mem kernel_only alias ~equal:String.equal))));
   (* ahrefs/ocannl#2857: every Kernel_exec_scan entry resolves against the real compiled [.cmi]
      interfaces, and planted stale entries (including F7's [Autotune.Context_driver.run] and
      [Context.run_nonexistent], non-value names, private modules, and missing [.cmi]s) reach the
@@ -1670,14 +1700,14 @@ let () =
   Test_scan.Refusal_control_manifest.print "codegen_text_inventory.ml";
   if emit_backend_targets && not (Verdict.any_failed ()) then
     let eligible = backend_filter (slot_stanzas dune_files) in
-    List.iter ("cc" :: Slot.gpu_backends) ~f:(fun backend ->
-        let stem = "codegen_text_inventory." ^ backend in
+    List.concat_map ("cc" :: Slot.gpu_backends) ~f:(fun backend ->
+        target_lists ~eligible ~backend ~text_routes ~kernel_aliases
+          ~compiler_aliases:(compiler_aliases backend)
+        |> List.map ~f:(fun (part, aliases) -> (backend ^ part, aliases)))
+    |> List.iter ~f:(fun (name, aliases) ->
+        let stem = "codegen_text_inventory." ^ name in
         let slow_path = stem ^ ".slow.targets" in
-        let regular, slow, manual =
-          backend_targets ~eligible ~backend ~text_routes ~kernel_aliases
-            ~compiler_aliases:(compiler_aliases backend)
-          |> split_targets
-        in
+        let regular, slow, manual = split_targets aliases in
         let slow_note =
           if List.is_empty slow then "# No slow aliases for this backend. See " ^ slow_path ^ "."
           else "# See " ^ slow_path ^ " and run each slow alias in its own batch."

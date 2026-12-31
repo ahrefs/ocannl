@@ -515,6 +515,7 @@ let raw_entries =
         "[scanner-refusal:e858812dd4e049812922488568820c5c] producers and deduplicate";
         "[scanner-refusal:5b708f618be9d0e976f61d5e855e7a96] targets combine applicable";
         "[scanner-refusal:5379b76f6cc2af0474739c3751c5d309] selected aliases except";
+        "[scanner-refusal:0f573decd334d60349fd5a335ba74fb9] kernel-execution route names";
         "[scanner-refusal:eafa8123890bcb1a901c885d274e2ccb] Kernel_exec_scan";
         "[scanner-refusal:9bf4684cca350974512f69e37d15c8c3] Kernel_exec_scan";
         "[scanner-refusal:c17ae2c0ed18aee00979e08d0271ef34] Kernel_exec_scan";
