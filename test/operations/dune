@@ -746,7 +746,7 @@
  (deps
   (alias runtest-env_spelling_gate)
   ocannl_config
-  ../../tools/affected-control-anchors.sh
+  ../../tools/affected-control-anchors.pl
   ../../tools/affected-tests.sh
   (glob_files ../../tools/test-affected-tests-*.sh)
   (env_var ProgramFiles)

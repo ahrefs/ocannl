@@ -1,4 +1,5 @@
 Perl programs compiled:
+  tools/affected-control-anchors.pl
   tools/codegen-corpus-diff.pl
   tools/dune-sexp.pl
   tools/merge-build-check-cache-io.pl

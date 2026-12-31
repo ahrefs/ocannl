@@ -28,7 +28,7 @@ set -u
 export LC_ALL=C
 if [ "${1:-}" = --check-anchors ]; then
   shift
-  exec "$BASH" "$(dirname -- "$0")/affected-control-anchors.sh" "$@"
+  exec perl "$(dirname -- "$0")/affected-control-anchors.pl" --check "$@"
 fi
 OCANNL_TOOL_AFFECTED_CONTROLS=$(mktemp "${TMPDIR:-/tmp}/affected-controls.XXXXXX") || exit 2
 export OCANNL_TOOL_AFFECTED_CONTROLS

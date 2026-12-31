@@ -800,7 +800,6 @@ test/operations/sweep_mawk_pin_probe.sh parses: true
 test/operations/sweep_remote.sh parses: true
 test/operations/sweep_remote_fixture.sh parses: true
 tools/action-durations.sh parses: true
-tools/affected-control-anchors.sh parses: true
 tools/affected-tests.sh parses: true
 tools/aggregate-bypasses.sh parses: true
 tools/aggregate-skips.sh parses: true

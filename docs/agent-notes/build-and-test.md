@@ -5109,7 +5109,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   empty `FROM`, a `FROM` that does not occur exactly once in the subject, or `FROM == TO`,
   removing the scratch file and naming the control and anchor in its `FAIL` diagnostic
   (gh-ocannl-2967). After editing `tools/affected-tests.sh`, ask that of every control at once
-  with `tools/test-affected-tests.sh --check-anchors`: a few seconds, no dune, each stale
+  with `tools/test-affected-tests.sh --check-anchors`: under a second, no dune, each stale
   control named by `FILE:LINE` (gh-ocannl-3291; `runtest-affected_control_anchors` runs it in
   `@scans`; its script's header says which calls it reads). A no-op oracle whose anchor still
   occurs exactly once is caught by explicit

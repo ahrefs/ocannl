@@ -261,7 +261,7 @@ ML
     report 0 'a comment beside a quoted extension keeps the compile-and-scans fallback'
   else report 1 'a comment beside a quoted extension keeps the compile-and-scans fallback' "exit $rc, trailer $verdict; $(head -n 4 "$err")"; fi
 
-  quote_uncertainty() { # LABEL ASSIGNMENT
+  quote_uncertainty() { # LABEL FROM TO
     local label=$1 mutant_label="negative control: $1"
     git_q commit -qam uncertain-quote || exit 2
     perl -pi -e 's/\bbefore\b/after/' "$repo/lib/helper.ml"
@@ -271,7 +271,7 @@ ML
        grep -qxF "$comment_alias" "$out" && ! grep -q '^affected: comment-only reason:' "$err"; then
       report 0 "$label"
     else report 1 "$label" "exit $rc, trailer $verdict; $(head -n 4 "$err")"; fi
-    if run_affected_mutant "$mutant_label" "$2" '' HEAD; then
+    if run_affected_mutant "$mutant_label" "$2" "$3" HEAD; then
       if ! alias_reader_completed; then
         report_mutant 2 "$mutant_label" "exit $rc, trailer $verdict; $(head -n 4 "$err")"
       elif [ "$rc" = 0 ] && [ "$verdict" = ok ] &&
@@ -288,7 +288,7 @@ let quoted = {é|(*
 before
 *)|é}
 ML
-  quote_uncertainty 'a payload edit under a non-ASCII opener keeps ordinary reach' '        $lex->{uncertain} = 1;'
+  quote_uncertainty 'a payload edit under a non-ASCII opener keeps ordinary reach' '        $lex->{uncertain} = 1;' ''
 
   # The marker already treats the unterminated payload as code. A nearby edit
   # outside the span isolates the missing-closer guard.
@@ -296,7 +296,7 @@ ML
 (* before *)
 let quoted = {%fixture.payload|unfinished
 ML
-  quote_uncertainty 'a comment edit beside a missing quote closer keeps ordinary reach' '          $lex->{uncertain} = 1 if $lex;'
+  quote_uncertainty 'a comment edit beside a missing quote closer keeps ordinary reach' '          $lex->{uncertain} = 1 if $lex;' ''
 
   cat >>"$repo/lib/helper.ml" <<'ML'
 let render' c s = String.make 1 c ^ s

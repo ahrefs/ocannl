@@ -1734,9 +1734,9 @@ if harness_leg 'negative controls'; then
     'grep { !/\.expected$/ && !-e in_dir($d, $_) } @mine, @near' '1' \
     --files cfg/extra.py -- $opaque_all
   # shellcheck disable=SC2086
-  control --stops 'library fx.offb (opt) uses project library offa, which dune does not describe' \
-    'skipping an off-build stanza'"'"'s unresolved edge is what lets the run finish' \
+  control 'skipping an off-build stanza'"'"'s unresolved edge is what lets the run finish' \
     'elsif ($st[$i]{undescribed}) {' 'elsif (0) {' \
+    --stops 'library fx.offb (opt) uses project library offa, which dune does not describe' \
     --files lib/helper.ml -- $reached_by_core
   control 'an executable target is what finds a test stanza naming no library' \
     'push @st, { kind => "tests", dir => $d, names => [$x]' 'next; push @st, { kind => "tests", dir => $d, names => [$x]' \
@@ -1780,9 +1780,9 @@ leg_mutant_anchor_static_checks() {
   if [ "$sa_rc" = 1 ] && [ ! -e "$mutant_path" ] &&
      grep -qxF 'FAIL  negative control: empty anchor probe' "$TMP/sa-report" &&
      grep -qxF '      could not construct the scratch mutant: empty mutant anchor' "$TMP/sa-report"; then
-    report 0 'run_affected_mutant: empty FROM anchor is rejected naming control and reason'
+    report 0 'run_affected_mutant: empty FROM anchor is rejected naming its label and reason'
   else
-    report 1 'run_affected_mutant: empty FROM anchor is rejected naming control and reason' \
+    report 1 'run_affected_mutant: empty FROM anchor is rejected naming its label and reason' \
       "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
   fi
 
@@ -1792,9 +1792,9 @@ leg_mutant_anchor_static_checks() {
     if [ "$sa_rc" = 1 ] && [ ! -e "$mutant_path" ] &&
        grep -qxF 'FAIL  negative control: identical anchor probe' "$TMP/sa-report" &&
        grep -qxF "      could not construct the scratch mutant: no-op mutant edit: FROM and TO are identical [$live_rank]" "$TMP/sa-report"; then
-      report 0 "run_affected_mutant: identical FROM == TO is rejected (self_check=$sc_m) naming control and anchor"
+      report 0 "run_affected_mutant: identical FROM == TO is rejected (self_check=$sc_m) naming its label and anchor"
     else
-      report 1 "run_affected_mutant: identical FROM == TO is rejected (self_check=$sc_m) naming control and anchor" \
+      report 1 "run_affected_mutant: identical FROM == TO is rejected (self_check=$sc_m) naming its label and anchor" \
         "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
     fi
   done
@@ -1812,14 +1812,14 @@ leg_mutant_anchor_static_checks() {
     if [ "$sa_rc" = 1 ] && [ ! -e "$mutant_path" ] &&
        grep -qxF "FAIL  negative control: the guess tier's rank is what lists an alias needing one listed blind" "$TMP/sa-report" &&
        grep -qxF "      could not construct the scratch mutant: expected one match for [$live_rank], got 0" "$TMP/sa-report"; then
-      report 0 "run_affected_mutant: broken %rank anchor fails (self_check=$sc_m) naming control and anchor"
+      report 0 "run_affected_mutant: broken %rank anchor fails (self_check=$sc_m) naming its label and anchor"
     else
-      report 1 "run_affected_mutant: broken %rank anchor fails (self_check=$sc_m) naming control and anchor" \
+      report 1 "run_affected_mutant: broken %rank anchor fails (self_check=$sc_m) naming its label and anchor" \
         "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
     fi
   done
 
-  # 4. Anchor collision (2 matches) fails naming control and anchor, removing scratch file.
+  # 4. Anchor collision (2 matches) fails naming its label and anchor, removing scratch file.
   git -C "$srepo" show HEAD:tools/affected-tests.sh >"$srepo/tools/affected-tests.sh" || {
     harness_abandon 'could not restore affected-tests.sh from fixture HEAD'; return
   }
@@ -1830,9 +1830,9 @@ leg_mutant_anchor_static_checks() {
   if [ "$sa_rc" = 1 ] && [ ! -e "$mutant_path" ] &&
      grep -qxF "FAIL  negative control: the guess tier's rank is what lists an alias needing one listed blind" "$TMP/sa-report" &&
      grep -qxF "      could not construct the scratch mutant: expected one match for [$live_rank], got 2" "$TMP/sa-report"; then
-    report 0 'run_affected_mutant: duplicated %rank anchor (got 2) fails naming control and anchor'
+    report 0 'run_affected_mutant: duplicated %rank anchor (got 2) fails naming its label and anchor'
   else
-    report 1 'run_affected_mutant: duplicated %rank anchor (got 2) fails naming control and anchor' \
+    report 1 'run_affected_mutant: duplicated %rank anchor (got 2) fails naming its label and anchor' \
       "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
   fi
 

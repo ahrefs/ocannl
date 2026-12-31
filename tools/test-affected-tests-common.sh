@@ -392,7 +392,7 @@ reader_completed() { # EXPECTED_REFUSAL QUERY
     esac
   fi
 }
-pending_mutant= mutants_checked=0 anchors_only=
+pending_mutant= mutants_checked=0
 run_affected_mutant() { # LABEL FROM TO [--edit FROM TO]... [--noop-refuses REASON] [--cwd DIR] ARGS... -> $out, $err, $rc
   local label=$1 mutant=$repo/tools/affected-mutant.sh edits=("$2" "$3") noop_refusal= run_cwd=$TMP
   shift 3
@@ -412,27 +412,12 @@ run_affected_mutant() { # LABEL FROM TO [--edit FROM TO]... [--noop-refuses REAS
     report 1 "$label" 'the fixture does not ignore the scratch mutant'
     return 1
   fi
-  if ! perl -0777 -e '
-    my ($path, $noop) = splice @ARGV, 0, 2;
-    open my $reader, "<", $path or die "cannot open $path: $!\n";
-    my $text = <$reader>;
-    while (@ARGV) {
-      my ($from, $to) = splice @ARGV, 0, 2;
-      die "empty mutant anchor\n" if $from eq "";
-      die "no-op mutant edit: FROM and TO are identical [$from]\n" if $from eq $to;
-      my $replacement = $noop ? $from : $to;
-      my $count = $text =~ s/\Q$from\E/$replacement/g;
-      die "expected one match for [$from], got ", $count || 0, "\n" unless $count == 1;
-    }
-    print $text or die "cannot write mutant: $!\n";
-    close STDOUT or die "cannot close mutant: $!\n";
-  ' "$repo/tools/affected-tests.sh" "$self_check" "${edits[@]}" >"$mutant" 2>"$err"; then
+  if ! perl "$HERE/affected-control-anchors.pl" --mutate \
+    "$repo/tools/affected-tests.sh" "$self_check" "${edits[@]}" >"$mutant" 2>"$err"; then
     rm -f -- "$mutant"
     report 1 "$label" "could not construct the scratch mutant: $(tr '\n' ' ' <"$err" | sed 's/ *$//')"
     return 1
   fi
-  # tools/affected-control-anchors.sh asks for the check above and nothing more.
-  if [ -n "${anchors_only:-}" ]; then rm -f -- "$mutant"; anchors_only=checked; return 1; fi
   rc=0
   (cd "$run_cwd" && bash "$mutant" "$@") >"$out" 2>"$err" || rc=$?
   if ! rm -- "$mutant"; then
@@ -457,7 +442,7 @@ report_mutant() { # RC LABEL [DETAIL]: 1 means the oracle rejected the result, 2
   elif [ "$1" = 1 ]; then
     report 0 "self-check: $2 (no-op rejected)"
   else
-    report 1 "self-check: $2" 'the control accepted a no-op mutant'
+    report 1 "self-check: $2" 'a no-op mutant passed this control'
   fi
 }
 expect() { expect_aliases report "$@"; }
@@ -480,11 +465,10 @@ expect_aliases() { # REPORTER LABEL RC ALIAS... : the exact list, in any order, 
     "$reporter" 1 "$label" "exit $rc (want $want_rc); got [$(tr '\n' ' ' <"$out")] want [$(tr '\n' ' ' <"$TMP/want")]; stderr: $(tr '\n' '|' <"$err")"
   fi
 }
-control() { # [--stops REASON] LABEL FROM TO ARGS... -- WANT...: --stops, a cut whose mutant must refuse (exit 2, REASON)
-  local stops=
-  if [ "$1" = --stops ]; then stops=$2; shift 2; fi
-  local label="negative control: $1" from=$2 to=$3
+control() { # LABEL FROM TO [--stops REASON] ARGS... -- WANT...: --stops, a cut whose mutant must refuse (exit 2, REASON)
+  local label="negative control: $1" from=$2 to=$3 stops=
   shift 3
+  if [ "$1" = --stops ]; then stops=$2; shift 2; fi
   local args=()
   while [ "$1" != -- ]; do args+=("$1"); shift; done
   shift
