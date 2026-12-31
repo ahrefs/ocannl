@@ -282,10 +282,12 @@ val forward_recomputed : ?placements:Tnode.Placements.open_ -> comp -> Set.M(Tno
     assignments are not simplified, so [s =: s *. 0] does use [s]. Every write counts as covering
     its node, as whether a projection does cannot be asked before shapes settle.
 
-    An initializing accumulation clears its target first, so an operand that is the target is no use
-    of its value. With [placements], where slice views are resolved, neither is a view of rows the
-    clear covers. A view by another index still is, as it may be of other rows, and so is every view
-    without [placements] (the default).
+    An initializing accumulation is judged as a clear and then an accumulation, so it gets the
+    verdict of the program that writes the clear as a statement ([va =: 0], then [va =+ ...]): an
+    operand in the target's buffer is no use of its value. A write through a view counts as one of
+    the whole parent, so this holds for a view of any rows, and a clear of one row also hides that
+    the others keep their values (gh-ocannl-3265). Slice views are recognized with [placements];
+    without them (the default) an operand other than the target itself counts as a use.
 
     A [Slice] counts exactly when its parent does, the view being taken as an alias of it; whether
     it is one is {!forward_fetched}'s question, for a caller with settled shapes. A slice that
