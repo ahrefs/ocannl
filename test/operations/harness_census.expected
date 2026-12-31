@@ -1084,6 +1084,7 @@ tools/test-test-run-repeat.sh	tools/batch-backends.sh
 tools/test-test-run-repeat.sh	tools/bisect-steps.sh
 tools/test-test-run-repeat.sh	tools/box-jobs.sh
 tools/test-test-run-repeat.sh	tools/checkout-record.sh
+tools/test-test-run-repeat.sh	tools/ci-failed-rules.sh
 tools/test-test-run-repeat.sh	tools/credential-env.sh
 tools/test-test-run-repeat.sh	tools/device-probe.sh
 tools/test-test-run-repeat.sh	tools/dune-golden-families.sh

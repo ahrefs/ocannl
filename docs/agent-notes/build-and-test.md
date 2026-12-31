@@ -1981,8 +1981,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `repeat [--alone] N` is the supported flake diagnostic (`--direct` for per-test aliases: one
   build, then replays; see Dune mechanics below): it holds that same worktree lock once,
   gives every Dune invocation a freshly cleaned cache-disabled build context, retains each
-  iteration's separate stdout, stderr and exit status, and writes every pairwise diff. Stdout or status drift is red;
-  stderr-only drift is called out separately and stays diagnostic-green. `--alone` adds `-j 1`,
+  iteration's separate stdout, stderr and exit status, and groups the iterations by the content of
+  each (gh-ocannl-3201: `versions`, with one diff per distinct content against the first iteration
+  of the commonest behaviour, so the cost is linear in N). Its summary counts the iterations each
+  test failed in (`@DIR/runtest-x: 3 of 200 (iterations 17 56 103)`), which is what a flake's
+  issue opens with. Stdout or status drift is red; stderr-only drift is called out separately and
+  stays diagnostic-green. `--alone` adds `-j 1`,
   making the no-sibling rerun that distinguishes resource contention from intrinsic instability.
   The set is published as this worktree's `last` run, `wait last` scales its default deadline by
   the iteration count, and `stop last` signals its outer coordinator so cancellation ends the set
@@ -3089,8 +3093,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - **To genuinely re-execute an unchanged `.expected` test N times, use the harness's repeat
   mode**: `tools/test-run.sh repeat N build @<dir>/runtest-<name>` runs every iteration in its own
   freshly cleaned, cache-disabled build directory, keeps each stdout/stderr and exit status, and
-  diffs the pairs (about 45 s per iteration for a 35 s test on an M4 Max, the rebuild included; 21-23
-  s for `runtest-hello_world_op` at `-j 4` on mac-studio, nearly all of it the rebuild). The rebuild
+  says what differed and how many of the N each test failed in (about 45 s per iteration for a
+  35 s test on an M4 Max, the rebuild included; 21-23 s for `runtest-hello_world_op` at `-j 4` on
+  mac-studio, nearly all of it the rebuild). The rebuild
   cannot come from dune's shared cache (gh-ocannl-1252, dune 3.24.2): the default
   `--cache=enabled-except-user-rules` stores nothing for this workspace, compiles included (a fresh
   `DUNE_CACHE_ROOT` held 0 files after building `arrayjit/lib`, and an iteration took as long under

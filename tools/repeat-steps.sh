@@ -11,7 +11,8 @@
 #
 # Globals read: OCANNL_TOOL_TEST_CAP, OCANNL_TOOL_PER_TEST_CAP, BASH,
 # runner_root, DUNE, run_dir, supervisor_perl, test_cap_watch, opt_value,
-# opt_shift, targets_spliced, fresh_aliases, fresh_jobs, FLEET_SLOT_HELD.
+# opt_shift, targets_spliced, fresh_aliases, fresh_jobs, FLEET_SLOT_HELD,
+# attribution_awk, compile_artifact_ere.
 # Globals written: cap, cap_default, test_cap, and repeat-local coordinator
 # state, plus signal/EXIT traps (`repeat_signal`, `repeat_exit`).
 
@@ -81,6 +82,131 @@ repeat_load_stop() {
   printf '%s\n' "$record" >>"$run_dir/load"
   printf '%s\n' "$record" | tee -a "$run_dir/log"
 }
+
+# Which tests failed in one iteration that exited nonzero, one name a line (gh-ocannl-3201).
+# A plain repeat names no tests, so its failures are the entries tools/ci-failed-rules.sh lists,
+# by path and line: its --names would shorten one failure differently from log to log. A direct set was given its tests, and each failure is
+# traced to the operand it belongs to: a replayed rule by its first target (`statuses`), an
+# alias action by its failed process, by the rule `fresh` times a test by (attribution_awk), and a
+# golden diff by the output dune compared, which is a replayed target. A failure none of these
+# places (an alias action that writes and diffs its own output) keeps the name dune gave it, and
+# makes the operands' counts lower bounds; in a set of one test it is that test's.
+# Not named: a failed action that is neither a process nor a diff (`cmp`), beside one that is.
+repeat_failed_awk='
+  function fail(name) {
+    if (tests == 1) name = only
+    if (!(name in failed)) { failed[name] = 1; print name }
+  }
+  # Lists are led by their separator: whether `a[k] = (k in a) ? ..` sees the key it is about to
+  # make differs between awks.
+  function fail_all(list,   k, n, o) { n = split(list, o, "\t"); for (k = 2; k <= n; k++) fail(o[k]) }
+  function fail_target(t, fallback) { fail_all((t in owners) ? owners[t] : "\t" fallback) }
+  function close_golden() { if (golden != "") fail(golden); golden = "" }
+  part == "aliases" { only = $0; tests++; next }
+  part == "plan" {
+    for (k = NF > 6 ? 7 : 6; k <= NF; k++)
+      if ($k !~ /^[@(]/) owners[$k] = owners[$k] "\t" $1
+    next
+  }
+  part == "hits" { action_of[$2] = action_of[$2] "\t" $1; next }
+  # The diff commands dune starts run at its root, and are read from what they printed.
+  part == "rows" {
+    if ($2 != "0" && $4 != "(in .)") fail_all((FNR in action_of) ? action_of[FNR] : "\t" $4)
+    next
+  }
+  part == "statuses" { t = $0; if (sub(/: exit [0-9]+$/, "", t)) fail_target(t, t); next }
+  /^File "[^"]+", lines? [0-9]+(-[0-9]+)?, characters [0-9]+-[0-9]+:$/ {
+    close_golden()
+    golden = $0; sub(/^File "/, "", golden); sub(/".*/, "", golden)
+    if (golden ~ /(^|\/)dune$/) golden = ""
+    next
+  }
+  golden != "" && /^\+\+\+ / {
+    t = substr($0, 5); sub(/\t.*/, "", t)
+    if (k = index(t, ENVIRON["REPEAT_CONTEXT"])) t = substr(t, k + length(ENVIRON["REPEAT_CONTEXT"]))
+    fail_target(t, golden)
+    golden = ""
+  }
+  END { close_golden() }'
+repeat_failed_tests() { # <iteration dir>; a direct one also holds `rows`, its dune processes
+  if [ "$direct" = 0 ]; then
+    bash "$runner_root/tools/ci-failed-rules.sh" "$1/stderr" >"$1/failed-rules" &&
+      sed -n 's/^  \([^ ]\)/\1/p' "$1/failed-rules"
+    return
+  fi
+  awk -F '\t' -v mode=rows -v art="$compile_artifact_ere" "$attribution_awk" \
+    "$run_dir/direct-aliases" "$1/rows" >"$1/hits" &&
+    REPEAT_CONTEXT=$repeat_build/default/ awk -F '\t' "$repeat_failed_awk" \
+      part=aliases "$run_dir/direct-aliases" part=plan "$run_dir/plan/rows" part=hits "$1/hits" \
+      part=rows "$1/rows" part=statuses "$1/statuses" part=stderr "$1/stderr"
+}
+
+# How many of the set's iterations each test failed in, from their `failed-tests` files: every
+# test of a direct set, and otherwise each one that failed. An iteration that exited nonzero and
+# named none is counted apart, so the lines account for every failed iteration.
+repeat_failure_counts() {
+  local k failed=0
+  for ((k = 1; k <= completed; k++)); do
+    [ "$(cat "$run_dir/iteration-$k/exit")" != 0 ] || continue
+    failed=$(( failed + 1 ))
+    awk -v k="$k" '{ print k "\t" $0 } END { if (!NR) print k "\t(no test named; see that iteration'\''s stderr)" }' \
+      "$run_dir/iteration-$k/failed-tests"
+  done >"$run_dir/failures"
+  printf 'repeat: failures: %s of %s iteration(s) exited nonzero\n' "$failed" "$completed"
+  { [ "$direct" = 0 ] || awk '{ print "\t" $0 }' "$run_dir/direct-aliases"; cat "$run_dir/failures"; } |
+    awk -F '\t' -v completed="$completed" '
+      !($2 in count) { name[++n] = $2; count[$2] = 0 }
+      $1 == "" { operand[$2]; next }
+      { count[$2]++; at[$2] = at[$2] " " $1; if (!($2 in operand) && $2 !~ /^\(/) unplaced = 1 }
+      END {
+        for (i = 1; i <= n; i++)
+          printf "repeat:   %s: %s%d of %d%s\n", name[i],
+            ((name[i] in operand) && unplaced) ? "at least " : "", count[name[i]], completed,
+            ((count[name[i]] in all_or_none) ? "" : " (iteration" (count[name[i]] == 1 ? "" : "s") at[name[i]] ")")
+      }
+      BEGIN { all_or_none[0]; all_or_none[completed + 0] }'
+}
+
+# The comparison of the set (gh-ocannl-3201): equality is transitive, so grouping the iterations
+# by the content of each record says what every pair would, in one read of each. The
+# reference is the first iteration of the commonest behaviour: the largest group equal in every red
+# record, and in it the largest equal in the diagnostic ones too. Prints `REFERENCE RED DIAG`,
+# RED and DIAG the numbers of iterations that differ from it in a red and in a diagnostic record;
+# writes `versions`, a line `RECORD<TAB>FIRST<TAB>COUNT<TAB>ITERATIONS` per distinct content,
+# FIRST being the reference in the line that holds it. An absent record is a content of its own.
+repeat_compare_perl='
+  use strict; use warnings; use Digest::SHA;
+  my ($dir, $n, $nred, @records) = @ARGV;
+  my (@content, @red, @diag);
+  for my $i (1 .. $n) {
+    for my $r (@records) {
+      my $file = "$dir/iteration-$i/$r";
+      push @{ $content[$i] }, -e $file ? Digest::SHA->new(256)->addfile($file, "b")->hexdigest : "absent";
+    }
+    $red[$i] = join " ", @{ $content[$i] }[0 .. $nred - 1];
+    $diag[$i] = join " ", @{ $content[$i] }[$nred .. $#records];
+  }
+  my (%red, %both);
+  $red{ $red[$_] }++, $both{"$red[$_] $diag[$_]"}++ for 1 .. $n;
+  my ($ref) = sort { $red{ $red[$b] } <=> $red{ $red[$a] }
+    || $both{"$red[$b] $diag[$b]"} <=> $both{"$red[$a] $diag[$a]"} || $a <=> $b } 1 .. $n;
+  open my $out, ">", "$dir/versions" or die "$dir/versions: $!\n";
+  for my $c (0 .. $#records) {
+    my (%at, @order);
+    for my $i (1 .. $n) {
+      my $v = $content[$i][$c];
+      push @order, $v unless $at{$v};
+      push @{ $at{$v} }, $i;
+    }
+    for my $v (@order) {
+      my @at = @{ $at{$v} };
+      print $out join("\t", $records[$c], $v eq $content[$ref][$c] ? $ref : $at[0], scalar @at, "@at"), "\n";
+    }
+  }
+  close $out or die "$dir/versions: $!\n";
+  print join(" ", $ref, scalar(grep { $red[$_] ne $red[$ref] } 1 .. $n),
+    scalar(grep { $diag[$_] ne $diag[$ref] } 1 .. $n)), "\n";
+'
 
 repeat_main() {
   cap=${OCANNL_TOOL_TEST_CAP:-3600}
@@ -600,10 +726,17 @@ repeat_main() {
       # the alias actions it re-ran, and no compile -- it rebuilt nothing.
       if [ -f "$iter/trace.csexp" ]; then
         bash "$runner_root/tools/action-durations.sh" --tsv -n 0 "$iter/trace.csexp" 2>/dev/null |
-          cut -f3,4 >"$iter/dune-processes"
+          tee "$iter/rows" | cut -f3,4 >"$iter/dune-processes"
         rm -f "$iter/trace.csexp"
       fi
+      # Absent when the iteration ended before it wrote them.
+      touch "$iter/rows" "$iter/statuses"
     fi
+    if [ "$iter_rc" != 0 ]; then
+      repeat_failed_tests "$iter" >"$iter/failed-tests" ||
+        printf 'repeat: the failed tests of iteration %s could not be read\n' "$i" | tee -a "$run_dir/log"
+    fi
+    rm -f "$iter/rows" "$iter/hits" "$iter/failed-rules"
     [ "$first_nonzero" != 0 ] || [ "$iter_rc" = 0 ] || first_nonzero=$iter_rc
     {
       printf '=== repeat iteration %s/%s stdout ===\n' "$i" "$repeats"
@@ -638,7 +771,7 @@ repeat_main() {
   done
   repeat_load_stop
   # The isolated build tree can be very large (a training target pulls most
-  # of the library graph). Only the diagnostic streams and pairwise diffs are
+  # of the library graph). Only the diagnostic streams and their diffs are
   # promised artifacts, so remove this exact generated child before keeping
   # the run directory for seven days.
   [ "$repeat_build" = "$run_dir/build" ] || die "refusing an unexpected repeat build path"
@@ -647,12 +780,9 @@ repeat_main() {
   [ ! -e "$repeat_build" ] || die "repeat build context survived cleanup: $repeat_build"
 
   mkdir "$run_dir/diffs" || die "cannot create $run_dir/diffs"
-  differing=0
-  stderr_only=0
-  identical=0
-  # What a pair compares: a difference in a red record makes it `differing`, in a diagnostic
-  # one alone `stderr-only`. A direct iteration's records add the replayed rules' outputs,
-  # their statuses and what they printed (tools/replay-rules.sh) to dune's own streams.
+  # What the comparison reads: a difference in a red record makes the set DIFFERING, in a
+  # diagnostic one alone STDERR-ONLY. A direct iteration's records add the replayed rules'
+  # outputs, their statuses and what they printed (tools/replay-rules.sh) to dune's own streams.
   red_records=(stdout exit)
   diag_records=(stderr)
   if [ "$direct" = 1 ]; then
@@ -666,40 +796,27 @@ repeat_main() {
   diff_record() { # <left> <right> <out> <what>
     diff -u -N "$1" "$2" >"$3" || [ $? -eq 1 ] || die "cannot diff $4"
   }
-  i=1
-  while [ "$i" -lt "$completed" ]; do
-    j=$(( i + 1 ))
-    while [ "$j" -le "$completed" ]; do
-      left=$run_dir/iteration-$i
-      right=$run_dir/iteration-$j
-      pair=$i-$j
-      red_moved=() diag_moved=()
-      for record in "${red_records[@]}"; do
-        same_record "$left/$record" "$right/$record" || red_moved+=("$record")
-      done
-      for record in "${diag_records[@]}"; do
-        same_record "$left/$record" "$right/$record" || diag_moved+=("$record")
-      done
-      if [ ${#red_moved[@]} = 0 ] && [ ${#diag_moved[@]} = 0 ]; then
-        pair_result=identical
-        identical=$(( identical + 1 ))
-      elif [ ${#red_moved[@]} = 0 ]; then
-        pair_result=stderr-only
-        stderr_only=$(( stderr_only + 1 ))
-      else
-        pair_result=differing
-        differing=$(( differing + 1 ))
-      fi
-      for record in ${red_moved[@]+"${red_moved[@]}"} ${diag_moved[@]+"${diag_moved[@]}"}; do
-        diff_record "$left/$record" "$right/$record" "$run_dir/diffs/$pair.$record" \
-          "$record for iterations $i and $j"
-      done
-      printf 'repeat: pair %s/%s: %s\n' "$i" "$j" "$pair_result" |
-        tee -a "$run_dir/log"
-      j=$(( j + 1 ))
-    done
-    i=$(( i + 1 ))
-  done
+  reference=0 differing=0 stderr_moved=0
+  if [ "$completed" -ge 1 ]; then
+    perl -e "$repeat_compare_perl" "$run_dir" "$completed" "${#red_records[@]}" \
+      "${red_records[@]}" "${diag_records[@]}" >"$run_dir/comparison" ||
+      die "cannot compare the iterations of $run_dir"
+    read -r reference differing stderr_moved <"$run_dir/comparison"
+    # One diff per distinct content of a record, reference to the first iteration that holds it.
+    while IFS=$'\t' read -r record first _; do
+      [ "$first" = "$reference" ] ||
+        diff_record "$run_dir/iteration-$reference/$record" "$run_dir/iteration-$first/$record" \
+          "$run_dir/diffs/$reference-$first.$record" "$record for iterations $reference and $first"
+    done <"$run_dir/versions"
+    awk -F '\t' -v ref="$reference" -v n="$completed" '
+      !($1 in versions) { name[++m] = $1 }
+      { versions[$1]++; if ($2 != ref) moved[$1] += $3 }
+      END {
+        for (i = 1; i <= m; i++) if (versions[name[i]] > 1)
+          printf "repeat: %s: %d version(s); %d of %d iterations differ from iteration %d\n",
+            name[i], versions[name[i]], moved[name[i]], n, ref
+      }' "$run_dir/versions" | tee -a "$run_dir/log"
+  fi
   # The replay's fidelity witness: dune's own run of the replayed rules (the build phase's
   # snapshot) against the first replay. Replays that agree with each other but not with
   # dune are a replay that does not reproduce the rule's conditions, never a stable test.
@@ -714,6 +831,7 @@ repeat_main() {
     fi
     printf "repeat: dune's own run vs replay 1: %s\n" "$replay_witness" | tee -a "$run_dir/log"
   fi
+  [ "$completed" = 0 ] || [ -n "$repeat_refused" ] || repeat_failure_counts | tee -a "$run_dir/log"
 
   if [ -n "$repeat_cancelled" ]; then
     repeat_result="CANCELLED -- completed $completed of $repeats iterations"
@@ -736,9 +854,9 @@ repeat_main() {
     final_rc=142
   elif [ "$differing" -gt 0 ]; then
     if [ "$direct" = 1 ]; then
-      repeat_result="DIFFERING -- stdout, exit status or a replayed rule's output moved across $differing pair(s)"
+      repeat_result="DIFFERING -- stdout, exit status or a replayed rule's output moved: $differing of $completed iterations differ from iteration $reference"
     else
-      repeat_result="DIFFERING -- stdout or exit status moved across $differing pair(s)"
+      repeat_result="DIFFERING -- stdout or exit status moved: $differing of $completed iterations differ from iteration $reference"
     fi
     final_rc=$first_nonzero
     [ "$final_rc" != 0 ] || final_rc=1
@@ -750,12 +868,12 @@ repeat_main() {
     repeat_result="LOAD LOST -- the iterations agreed, but $repeat_load_lost of the $load load worker(s) ended before they did: this set did not run under the load it states"
     final_rc=$first_nonzero
     [ "$final_rc" != 0 ] || final_rc=1
-  elif [ "$stderr_only" -gt 0 ]; then
-    repeat_result="STDERR-ONLY -- stdout and exit status were stable; stderr moved across $stderr_only pair(s)"
+  elif [ "$stderr_moved" -gt 0 ]; then
+    repeat_result="STDERR-ONLY -- stdout and exit status were stable; stderr moved: $stderr_moved of $completed iterations differ from iteration $reference"
     final_rc=$first_nonzero
   else
-    repeat_result="IDENTICAL -- stdout, stderr and exit status matched across all $identical pair(s)"
-    [ "$direct" = 0 ] || repeat_result="IDENTICAL -- the replayed outputs, stdout, stderr and exit status matched across all $identical pair(s), and dune's own run"
+    repeat_result="IDENTICAL -- stdout, stderr and exit status matched across all $completed iterations"
+    [ "$direct" = 0 ] || repeat_result="IDENTICAL -- the replayed outputs, stdout, stderr and exit status matched across all $completed iterations, and dune's own run"
     final_rc=$first_nonzero
   fi
   printf 'repeat result: %s\n' "$repeat_result" | tee -a "$run_dir/log"
@@ -768,7 +886,7 @@ repeat_main() {
            "(dune's own status was $final_rc; this script exits 2, its usage code)"
     } | tee -a "$run_dir/log"
   fi
-  printf 'repeat artifacts: %s (pairwise diffs under %s/diffs)\n' "$run_dir" "$run_dir" |
+  printf 'repeat artifacts: %s (the distinct contents of each record in %s/versions, their diffs under %s/diffs)\n' "$run_dir" "$run_dir" "$run_dir" |
     tee -a "$run_dir/log"
   # repeat_exit keeps cancellation deferred through cleanup/comparison and
   # publishes the atomic verdict while signals are ignored.

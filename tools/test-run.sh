@@ -296,8 +296,14 @@
 # physical mkdir different existing prefixes. Already resolved roots still work.
 #
 # `repeat` runs each iteration through dune in a freshly cleaned, cache-disabled
-# build context, keeps its separate stdout/stderr and exit status, and compares
-# every pair. `--alone` adds `-j 1`,
+# build context, keeps its separate stdout/stderr and exit status, and groups
+# the iterations by the content of each (gh-ocannl-3201): the run's `versions`
+# lists the distinct contents and which iterations hold them, and `diffs/A-B.stdout`
+# is one content against the reference A, the first iteration of the commonest
+# behaviour. Two contents neither of which is the reference's have no diff
+# of their own; the iterations' records are there for one. The set also counts
+# the iterations that exited nonzero, for each test that failed (`failures`: a
+# line per iteration and test), named as tools/ci-failed-rules.sh lists it. `--alone` adds `-j 1`,
 # so no sibling dune action overlaps the selected target. Unlike `run`/`start`,
 # `repeat` never injects the GPU `-j` cap (see width_cap below): an isolation tool
 # runs at the width it is given, so on a capped box pass `--alone` or `-j` yourself. Its cap is per
@@ -334,12 +340,13 @@
 # the build context, plus the per-action TMPDIR and BUILD_PATH_PREFIX_MAP dune
 # adds) and runs dune's `--force` over the aliases, which re-runs their own
 # actions -- the golden diffs, a run-and-diff rule, an inline-test runner --
-# and rebuilds nothing. A pair compares dune's streams and status as above,
+# and rebuilds nothing. The comparison reads dune's streams and status as above,
 # plus the replayed rules' outputs, statuses and printed stdout (red) and
 # stderr (diagnostic). The first replay is also compared with the snapshot:
 # replays that agree with each other but not with dune's own run are REPLAY
 # DIVERGED (exit 1), a replay that did not reproduce the rules' conditions,
-# never a stable test. Refused before any iteration (exit 2, DIRECT REFUSED or
+# never a stable test. The failure counts name every operand, one that never
+# failed too. Refused before any iteration (exit 2, DIRECT REFUSED or
 # NOT RUN): a rule dune ran in a sandbox, an action outside the replayed forms,
 # a named test none of whose processes ran; a build phase that failed before
 # running a named test is BUILD FAILED with its status. The per-test cap

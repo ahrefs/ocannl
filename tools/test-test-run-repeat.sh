@@ -21,9 +21,13 @@
 # Legs:
 #   9. `repeat` forces and preserves three identical dune runs while holding the
 #      worktree lock for every iteration.
-#  10. stdout drift is a distinct red result, with pairwise diff artifacts.
+#  10. stdout drift is a distinct red result, with one diff per distinct content
+#      against the reference and none between two others (gh-ocannl-3201); the
+#      reference is the commonest behaviour, not the first iteration.
 #  11. stderr-only drift is reported separately and remains a green diagnostic.
-#  12. a red dune iteration keeps its nonzero exit code even when repeatable.
+#  12. a red dune iteration keeps its nonzero exit code even when repeatable,
+#      and the set counts the iterations each test failed in, or says that a
+#      failed one named none.
 #  13. `--alone` serializes dune with `-j 1` on every iteration.
 #  14. an active repeat is `last`, and `stop last` cancels the whole set after
 #      the current iteration rather than launching the remaining ones.
@@ -54,8 +58,10 @@
 #      unreplayable action refused before any iteration, BUILD FAILED for a
 #      test that does not build, the per-test cap timing and killing a
 #      replayed test, a replayed test's session-escaped child refusing the
-#      build tree's reuse, and non-alias operands refused; a mutant without
-#      the replay shows dune alone does not re-run a target-producing test,
+#      build tree's reuse, and non-alias operands refused; the iterations each
+#      test failed in are counted by golden, status and alias action, and as a
+#      lower bound where dune does not say whose a failure is (gh-ocannl-3201);
+#      a mutant without the replay shows dune alone does not re-run a target-producing test,
 #      and one closing the replay's inherited descriptors that the escaped
 #      child then goes unseen. Its tests see no step directory either: the
 #      environment it compares leaves out none of the runner's own variables.
@@ -87,6 +93,7 @@ shared_through fixture_dune
 # `last`, an external stop may arrive on the next instruction. Pin all three
 # prerequisites above that line so a future refactor cannot reopen the gap.
 leg_9_25() {
+stage_tool_script "$repeat_root" ci-failed-rules.sh || { harness_abandon "$stage_error"; return; }
 repeat_src=${SRC%/*}/repeat-steps.sh
 [ -r "$repeat_src" ] || {
   harness_abandon "repeat-steps.sh is not staged beside $SRC; cannot inspect leg 9-25 repeat structure"
@@ -318,11 +325,26 @@ fi
 
 repeat_probe repeat-stdout stdout 3 build @cheap
 if [ "$repeat_rc" = 1 ] && grep -q '^repeat result: DIFFERING -- ' <<<"$repeat_out" \
-   && [ -s "$repeat_dir/diffs/1-2.stdout" ]; then
-  report 0 "repeat: stdout drift is red and pairwise-diffed"
+   && grep -qxF 'repeat: stdout: 3 version(s); 2 of 3 iterations differ from iteration 1' <<<"$repeat_out" \
+   && grep -qxF 'repeat: failures: 0 of 3 iteration(s) exited nonzero' <<<"$repeat_out" \
+   && [ "$(cd "$repeat_dir/diffs" && echo *)" = '1-2.stdout 1-3.stdout' ] \
+   && grep -qxF '+stdout 3' "$repeat_dir/diffs/1-3.stdout"; then
+  report 0 "repeat: stdout drift is red, each distinct content diffed once"
 else
-  report 1 "repeat: stdout drift is red and pairwise-diffed" \
-    "exit $repeat_rc; output: ${repeat_out:-<nothing>}"
+  report 1 "repeat: stdout drift is red, each distinct content diffed once" \
+    "exit $repeat_rc; diffs: $(ls "$repeat_dir/diffs" 2>&1 | tr '\n' ' '); output: ${repeat_out:-<nothing>}"
+fi
+
+repeat_probe repeat-minority fail_first 4 build @cheap
+if [ "$repeat_rc" = 7 ] \
+   && grep -qF 'repeat result: DIFFERING -- stdout or exit status moved: 1 of 4 iterations differ from iteration 2' <<<"$repeat_out" \
+   && [ "$(cd "$repeat_dir/diffs" && echo *)" = '2-1.exit 2-1.stderr 2-1.stdout' ] \
+   && [ "$(cat "$repeat_dir/versions")" = "$(printf '%s\t%s\t%s\t%s\n' stdout 1 1 1 stdout 2 3 '2 3 4' \
+        exit 1 1 1 exit 2 3 '2 3 4' stderr 1 1 1 stderr 2 3 '2 3 4')" ]; then
+  report 0 "repeat: the reference is the first iteration of the commonest behaviour"
+else
+  report 1 "repeat: the reference is the first iteration of the commonest behaviour" \
+    "exit $repeat_rc; versions: $(cat "$repeat_dir/versions" 2>&1); output: ${repeat_out:-<nothing>}"
 fi
 
 repeat_probe repeat-stderr stderr 3 build @cheap
@@ -335,7 +357,8 @@ else
 fi
 
 repeat_probe repeat-red fail 2 build @cheap
-if [ "$repeat_rc" = 7 ] && grep -q '^repeat result: IDENTICAL -- ' <<<"$repeat_out"; then
+if [ "$repeat_rc" = 7 ] && grep -q '^repeat result: IDENTICAL -- ' <<<"$repeat_out" \
+   && grep -q '^repeat:   (no test named; .*): 2 of 2$' <<<"$repeat_out"; then
   report 0 "repeat: a repeatable red dune leg keeps its exit code"
 else
   report 1 "repeat: a repeatable red dune leg keeps its exit code" \
@@ -409,7 +432,7 @@ else
 fi
 
 # Keep the signal traps armed after the iteration loop: this fixture gives the
-# repeat its own process group, blocks inside the first pairwise diff, then
+# repeat its own process group, blocks inside the first diff, then
 # sends TERM to the WHOLE group. The diff dies from that same signal; the exit
 # finalizer must still turn the coordinator's trapped cancellation into an
 # atomic verdict.
@@ -517,11 +540,12 @@ else
   report 1 "$repeat_refused_label" \
     "exit $repeat_rc; iterations $(cat "$TMP/repeat-refused.counter"); recorded $(cat "$repeat_dir/exit" 2>/dev/null); stdout: $repeat_out"
 fi
+stage_tool_script "$repeat_root" ci-failed-rules.sh || { harness_abandon "$stage_error"; return; }
 repeat_probe repeat-red-error red 2 build @cheap
 if [ "$repeat_rc" = 1 ] && [ "$(cat "$TMP/repeat-red-error.counter")" = 2 ] \
    && case $repeat_out in
         *"INVOCATION REFUSED"*) false ;;
-        *"repeat result: IDENTICAL"*) true ;;
+        *"repeat:   test/operations/fixture.ml:3  compile error: 2 of 2"$'\n'*"repeat result: IDENTICAL"*) true ;;
         *) false ;;
       esac; then
   report 0 "repeat: a red iteration is repeated in full and keeps dune's status"
@@ -989,6 +1013,12 @@ else
 (rule (alias runtest-inalias) (action (run %{dep:det.exe} inalias)))
 (rule (target flaky.actual) (action (with-stdout-to flaky.actual (run %{dep:det.exe} flaky))))
 (rule (alias runtest-flaky) (action (diff flaky.actual flaky.actual)))
+(rule (target tally-gold.actual) (action (with-stdout-to tally-gold.actual (run %{dep:det.exe} tally gold 3 0))))
+(rule (alias runtest-tally-gold) (action (diff tally.expected tally-gold.actual)))
+(rule (target tally-exit.actual) (action (with-stdout-to tally-exit.actual (run %{dep:det.exe} tally exit 5 4))))
+(rule (alias runtest-tally-exit) (action (diff tally.expected tally-exit.actual)))
+(rule (alias runtest-tally-act) (action (run %{dep:det.exe} tally act 0 3)))
+(rule (alias runtest-tally-own) (action (progn (run %{dep:det.exe} tally own 0 0) (diff tally.expected cfg))))
 (rule (target leak.actual) (action (with-stdout-to leak.actual (run %{dep:det.exe} leak))))
 (rule (alias runtest-leak) (action (diff leak.actual leak.actual)))
 (rule (target slow.actual) (action (with-stdout-to slow.actual (run %{dep:det.exe} slow))))
@@ -1029,6 +1059,11 @@ let () =
     print_endline (Sys.getcwd ())
   | [| _; "inalias" |] -> ignore (count "inalias")
   | [| _; "flaky" |] -> Printf.printf "run %d\n" (count "flaky")
+  | [| _; "tally"; tag; bad; exits |] ->
+    (* Prints the wrong line in its run number BAD, and exits 3 in its run number EXITS. *)
+    let n = count tag in
+    print_endline (if n = int_of_string bad then "bad" else "ok");
+    if n = int_of_string exits then exit 3
   | [| _; "leak" |] ->
     print_endline (if Sys.getenv_opt "DUNE_ACTION_TRACE_DIR" = None then "replayed" else "dune")
   | [| _; "slow" |] -> if count "slow" > 1 then Unix.sleep 60; print_endline "slow"
@@ -1051,6 +1086,7 @@ let () =
 ML
   printf 'let () = print_endline (1 + "broken")\n' >"$direct_root/t/broken.ml"
   printf 'det\n' >"$direct_root/t/det.expected"
+  printf 'ok\n' >"$direct_root/t/tally.expected"
   printf 'cfg\n' >"$direct_root/t/cfg"
   direct_detail=
   direct_probe() { # tag script repeat-args... -> direct_rc, direct_out, direct_dir
@@ -1094,6 +1130,32 @@ ML
     direct_probe flaky "$direct_root/tools/test-run.sh" --direct 2 @t/runtest-flaky
     { [ "$direct_rc" = 1 ] && grep -q '^repeat result: DIFFERING -- ' <<<"$direct_out" &&
       grep -q '^+run 3$' "$direct_dir/diffs/1-2.outputs"; } || direct_detail="flaky: exit $direct_rc: $direct_out"
+  fi
+  # The iterations each test failed in, by a golden two tests share, a replayed rule's status and
+  # an alias action (run 1 is the build phase's, so run N is iteration N-1).
+  if [ -z "$direct_detail" ]; then
+    direct_probe tally "$direct_root/tools/test-run.sh" --direct 4 \
+      @t/runtest-tally-gold @t/runtest-tally-exit @t/runtest-tally-act @t/runtest-det
+    { [ "$direct_rc" = 1 ] &&
+      [ "$(sed -n '/^repeat: failures: /,/^repeat result: /p' <<<"$direct_out" | sed '$d')" = \
+"repeat: failures: 3 of 4 iteration(s) exited nonzero
+repeat:   @t/runtest-tally-gold: 1 of 4 (iteration 2)
+repeat:   @t/runtest-tally-exit: 2 of 4 (iterations 3 4)
+repeat:   @t/runtest-tally-act: 1 of 4 (iteration 2)
+repeat:   @t/runtest-det: 0 of 4" ]; } || direct_detail="tally: exit $direct_rc: $direct_out"
+  fi
+  # An alias action diffing an output of its own: placed when the set has one test only.
+  if [ -z "$direct_detail" ]; then
+    direct_probe tally-one "$direct_root/tools/test-run.sh" --direct 2 @t/runtest-tally-own
+    { [ "$direct_rc" = 1 ] && grep -qx 'repeat:   @t/runtest-tally-own: 2 of 2' <<<"$direct_out" &&
+      ! grep -q '^repeat:   t/' <<<"$direct_out"; } || direct_detail="tally-one: exit $direct_rc: $direct_out"
+  fi
+  if [ -z "$direct_detail" ]; then
+    direct_probe tally-two "$direct_root/tools/test-run.sh" --direct 2 @t/runtest-tally-own @t/runtest-det
+    { [ "$direct_rc" = 1 ] && grep -qx 'repeat:   t/tally.expected: 2 of 2' <<<"$direct_out" &&
+      grep -qx 'repeat:   @t/runtest-tally-own: at least 0 of 2' <<<"$direct_out" &&
+      grep -qx 'repeat:   @t/runtest-det: at least 0 of 2' <<<"$direct_out"; } ||
+      direct_detail="tally-two: exit $direct_rc: $direct_out"
   fi
   # The witness's negative control: replays that agree with each other but not with dune.
   if [ -z "$direct_detail" ]; then
