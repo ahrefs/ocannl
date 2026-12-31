@@ -103,7 +103,8 @@ the first pair is run whole, and an overrun is stated: true
 --rounds is the most a budget runs: true
 a budgeted run that was interrupted reads as incomplete, not as stopped by its budget: true
 a budget used up before the first cell runs nothing: true
-so does one used up by the setup before it: true
+so does one used up by the setup before it, and the run reads as incomplete: true
+a budget used up by the box gate starts no build: true
 the time a run took includes the compiler lookup after its cells: true
 a budget that is no positive time is refused: true
 a second run of the same arms is clean: true
@@ -131,6 +132,8 @@ three runs are pooled as two are: true
 budgeted runs that stopped at different rounds are pooled, each with how it ended: true
 the checkout's commit, the executable's path and the session's variables may differ: true
 a pooled report names every commit its executables came from: true
+one executable is the same however the command line names it: true
+each arm's commits are named whichever run is given first: true
 not pooled: another executable: true
 not pooled: another executable for one arm: true
 not pooled: no executable digest in either: true
@@ -157,6 +160,7 @@ not pooled: an arm that resolved a setting differently: true
 not pooled: one run given twice, or with its copy: true
 two runs whose cells read alike are told apart by when they started: true
 an incomplete run among the pooled ones is a fault of the pooled report: true
+not pooled: a run interrupted before it recorded its kernel compiler: true
 a failing cell fails the run: true
 ## Verdict
 

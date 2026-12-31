@@ -697,7 +697,8 @@ def run_cells(*, arms, orders, out, env, backend, common, common_env, timeout, r
     `out/cells.jsonl` as they finish.
 
     With a `deadline` (a `time.monotonic` value) the run ends after a whole pair of rounds: a pair
-    after the first is started only when the longest pair so far would still end by the deadline.
+    is started only before the deadline, and only when the longest pair so far would still end by
+    it. Past the deadline from the start, there is no record.
 
     `arms`: [{"label", "exe", "args", "env"}], `exe` the arm's executable. A cell's command line is
     the arm's executable, `pins(backend)`, the `common` arguments, then the arm's own; its
@@ -711,14 +712,15 @@ def run_cells(*, arms, orders, out, env, backend, common, common_env, timeout, r
     refusal. A driver can validate a clean cell's provenance with `validate_cell(arm, stdout)`
     before its readings are admitted. A ValueError rejects the cell."""
     records = []
-    pair_started, longest_pair = time.monotonic(), 0.0
+    pair_started, longest_pair = None, 0.0
     with open(out / "cells.jsonl", "w") as jsonl:
         for rnd, order in enumerate(orders):
-            if rnd and rnd % 2 == 0:
+            if rnd % 2 == 0:
                 now = time.monotonic()
-                longest_pair = max(longest_pair, now - pair_started)
+                if pair_started is not None:
+                    longest_pair = max(longest_pair, now - pair_started)
                 pair_started = now
-                if deadline is not None and now + longest_pair > deadline:
+                if deadline is not None and (now >= deadline or now + longest_pair > deadline):
                     break
             for pos, a in enumerate(order):
                 arm = arms[a]

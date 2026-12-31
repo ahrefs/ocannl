@@ -92,8 +92,10 @@ report, their rounds side by side (gh-ocannl-3185). Everything a manifest record
 by each run and be equal: the executables by sha256, the arms and their order, arguments, stated
 environments, stated files by content, the host, the runtime controls, the toolchain variables, the
 kernel compilers, the cell cap, a key this reader does not know. `POOL_FREE` lists what may differ,
-and why. An arm that resolved a library setting differently in two runs is refused too, and so is
-one run given twice. A refusal names what differs and exits 2. Boundary: what no manifest records
+and why. An executable is compared as the file each arm ran, whichever option named it. An arm that resolved a library setting differently in two runs is refused too, and so is
+one run given twice. A refusal names what differs and exits 2. A run with cells missing is pooled as
+a fault, but one interrupted on a C backend is refused: it had not yet recorded its kernel compiler.
+Boundary: what no manifest records
 is not compared -- the driver version, the device's state, the values of the other environment
 variables, the content of a file named only in an argument.
 
@@ -608,6 +610,7 @@ POOL_RECORDED = ("bench", "backend", "executable_sha256", "host", "system", "cpu
                  "common_env", "arms", "reader", "stated_files", "pins", "runtime_controls",
                  "environment_values", "cell_timeout_s")
 POOL_FREE = {
+    "bench": "the executable's name; the executable is compared by sha256",
     "rounds": "each run may have stopped at its own budget",
     "orders": "the balance is computed over the pooled rounds",
     "budget": "how a run ended, stated per run",
@@ -624,6 +627,8 @@ NOT_RECORDED = "(not recorded)"  # told apart from a recorded null
 
 def pool_difference(key, a, b):
     """What differs between two runs' values of the manifest key `key`, a mapping's by entry."""
+    if key == "arms" and [arm["label"] for arm in a] == [arm["label"] for arm in b]:
+        return "; ".join(pool_difference(f"arm {x['label']}", x, y) for x, y in zip(a, b) if x != y)
     if isinstance(a, dict) and isinstance(b, dict):
         return "; ".join(pool_difference(f"{key}.{k}", a.get(k, NOT_RECORDED),
                                          b.get(k, NOT_RECORDED))
@@ -635,11 +640,14 @@ def pool_difference(key, a, b):
 def pool_runs(runs):
     """One (manifest, records) of several finished `runs` [(directory, manifest, records)], cells
     and rounds renumbered in the order given; ValueError naming what forbids it."""
+    def digest(manifest, arm):
+        return arm.get("executable_sha256") or manifest["executable_sha256"]
+
     def compared(manifest):
-        kept = {k: v for k, v in manifest.items() if k not in POOL_FREE}
-        if "arms" in kept:
-            kept["arms"] = [{k: v for k, v in arm.items() if k not in POOL_FREE}
-                            for arm in kept["arms"]]
+        # An arm's executable is its own or the run's, however the command line gave it.
+        kept = {k: v for k, v in manifest.items() if k not in (*POOL_FREE, "executable_sha256")}
+        kept["arms"] = [{**{k: v for k, v in arm.items() if k not in POOL_FREE},
+                         "executable_sha256": digest(manifest, arm)} for arm in kept["arms"]]
         return kept
     first_dir, first, _ = runs[0]
     for n, (run_dir, manifest, records) in enumerate(runs):
@@ -649,7 +657,7 @@ def pool_runs(runs):
         if lacking:
             raise ValueError(f"{run_dir} does not record {', '.join(lacking)}")
         for arm in manifest["arms"]:
-            if (arm.get("executable_sha256") or manifest["executable_sha256"]) is None:
+            if digest(manifest, arm) is None:
                 raise ValueError(f"{run_dir} records no sha256 for arm {arm['label']}")
             if "error" in manifest.get("kernel_compilers", {}).get(arm["label"], {}):
                 raise ValueError(f"{run_dir} does not know arm {arm['label']}'s kernel compiler")
@@ -682,13 +690,18 @@ def pool_runs(runs):
     merged = {**first, "rounds": len(orders), "orders": orders, "pooled": lines,
               "cleared": sorted({v for _, m, _ in runs for v in m.get("cleared", ())})}
     merged.pop("budget", None)
-    # One executable may have been built at several commits: name each.
-    def commits(of):
-        return ", ".join(dict.fromkeys(str(d["commit"]) for d in of if "commit" in d))
-    merged["commit"] = commits(m for _, m, _ in runs)
-    merged["arms"] = [{**arm, **({"commit": commits(m["arms"][i] for _, m, _ in runs)}
-                                 if "commit" in arm else {})}
-                      for i, arm in enumerate(first["arms"])]
+    # One executable may have had several names and been built at several commits: give each.
+    def named(key, of):
+        names = ", ".join(dict.fromkeys(str(d[key]) for d in of if key in d))
+        return {key: names} if names else {}
+    manifests = [m for _, m, _ in runs]
+    merged.update(**named("bench", manifests), **named("commit", manifests))
+    merged["arms"] = []
+    for i, arm in enumerate(first["arms"]):
+        same = [m["arms"][i] for m in manifests]
+        merged["arms"].append({**arm, **named("commit", same), **(
+            {"executable_sha256": digest(first, arm)}
+            if any("executable_sha256" in a for a in same) else {})})
     return merged, pooled
 
 
@@ -789,6 +802,9 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
     cells.install_cancellation(DRIVER)
     if fixtures:
         gate_fixtures(args, fixtures)
+    spent = f"{DRIVER}: --budget {args.budget} s was used up before the first cell; no cell was run"
+    if deadline is not None and time.monotonic() >= deadline:
+        sys.exit(spent)  # before the build, whose own cap is much longer
 
     shared = [a for a in arms if "exe" not in a]
     exe = None
@@ -829,9 +845,6 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
         "environment_names": sorted(env),
         "cell_timeout_s": args.cell_timeout, "orders": orders,
     }
-    if deadline is not None and time.monotonic() >= deadline:
-        sys.exit(f"{DRIVER}: the build, the box gate and the setup used up --budget "
-                 f"{args.budget:g} s; no cell was run")
     out.mkdir(parents=True, exist_ok=True)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
@@ -843,6 +856,8 @@ def main(argv=None, arm_commits=None, *, validate_cell=None):
     except cell_group.CleanupFailed as e:
         print(log_line(display_value(str(e))), file=sys.stderr, flush=True)
         return cells.SURVIVOR_EXIT
+    if not records:
+        sys.exit(spent)
     if args.backend in cells.C_BACKENDS:
         manifest["kernel_compilers"] = cells.kernel_compilers(arms, records, env, out)
     if deadline is not None:

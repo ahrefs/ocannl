@@ -211,6 +211,10 @@ with tempfile.TemporaryDirectory() as scratch:
                                "cc", "--out", str(scratch / out), *argv], env=env,
                               capture_output=True, text=True)
 
+    def drive_exes(out, *argv):
+        return subprocess.run([sys.executable, str(driver_path), "--backend", "cc", "--out",
+                               str(scratch / out), *argv], env=env, capture_output=True, text=True)
+
     # The stream and the function are one list: the probe's [records] mode prints
     # Utils.resolved_config on stdout, after the same run streamed it on stderr.
     (scratch / "direct").mkdir()
@@ -387,8 +391,28 @@ with tempfile.TemporaryDirectory() as scratch:
           late.returncode == 1 and "no cell was run" in late.stderr
           and not (scratch / "budget_late").exists())
     status, _, ran = budgeted("budget_setup", lambda _: 5, "--budget", "100", hashing=200)
-    claim("so does one used up by the setup before it",
-          "no cell was run" in str(status) and ran == 0 and not (scratch / "budget_setup").exists())
+    claim("so does one used up by the setup before it, and the run reads as incomplete",
+          "no cell was run" in str(status) and ran == 0
+          and "is incomplete: 12 of 12 planned" in report_dirs("budget_setup").stdout)
+
+    # The box gate uses up the budget of a run that has its bench to build.
+    (scratch / "f.safetensors").write_text("")
+    clock, built = [0.0], []
+    gate_fixtures, build_target = bc.gate_fixtures, bc.cells.build_target
+    bc.time = types.SimpleNamespace(monotonic=lambda: clock[0])
+    bc.gate_fixtures = lambda *_: clock.__setitem__(0, 200.0)
+    bc.cells.build_target = lambda *_: built.append(1) or probe
+    try:
+        bc.main(["--bench", "b", "--backend", "cc", "--out", str(scratch / "budget_gate"), "--env",
+                 f"BENCH_FIXTURE={scratch / 'f.safetensors'}", "--budget", "100"])
+        status = 0
+    except SystemExit as e:
+        status = str(e)
+    finally:
+        bc.time, bc.gate_fixtures, bc.cells.build_target = time, gate_fixtures, build_target
+    claim("a budget used up by the box gate starts no build",
+          "no cell was run" in str(status) and not built
+          and not (scratch / "budget_gate").exists())
     status, text, ran = budgeted("budget_finish", lambda _: 5, "--rounds", "2", "--budget", "100",
                                  finish=30)
     claim("the time a run took includes the compiler lookup after its cells",
@@ -458,6 +482,32 @@ with tempfile.TemporaryDirectory() as scratch:
           any(l.startswith("- commit: ") and "0" * 40 in l and "a prebuilt binary" in l
               for l in other.stdout.splitlines()))
 
+    # One executable, named through either option and under two names, by the driver itself.
+    twin = scratch / ("renamed_" + probe.name)
+    shutil.copy2(probe, twin)
+    sharing = ("--rounds", "2", "--arm", "slow=0.004", "--arm", "fast=0.002")
+    for out, *exes in (("exe_one", "--exe", probe), ("exe_two", "--exe", twin),
+                       ("exe_same", "--exe", probe, "--arm-exe", f"fast={probe}"),
+                       ("exe_copy", "--exe", probe, "--arm-exe", f"fast={twin}"),
+                       ("exe_arms", "--arm-exe", f"slow={twin}", "--arm-exe", f"fast={probe}")):
+        if drive_exes(out, *map(str, exes), *sharing).returncode:
+            raise SystemExit(f"FAIL: {out} did not run")
+    claim("one executable is the same however the command line names it",
+          all(report_dirs(a, b).returncode == 0
+              for a, b in (("exe_one", "exe_two"), ("exe_same", "exe_copy"),
+                           ("exe_copy", "exe_same"), ("exe_one", "exe_arms"))))
+
+    # ab.py names a commit for each arm; a direct run of the same executables names none.
+    def revisions(m):
+        for arm, commit in zip(m["arms"], ("a" * 40, "b" * 40)):
+            arm["commit"] = commit
+    edited("exe_revisions", source="exe_arms", manifest=revisions)
+    claim("each arm's commits are named whichever run is given first",
+          all(f"- executable ({arm}): {commit}, sha256" in report_dirs(*dirs).stdout
+              for dirs in (("exe_arms", "exe_revisions"), ("exe_revisions", "exe_arms"),
+                           ("exe_one", "exe_revisions"))
+              for arm, commit in (("slow", "a" * 40), ("fast", "b" * 40))))
+
     def not_pooled(label, said, first="ab", **edits):
         run = report_dirs(first, edited("ab2_" + "".join(c if c.isalnum() else "_" for c in label),
                                         source="ab2" if first == "ab" else first, **edits))
@@ -473,17 +523,17 @@ with tempfile.TemporaryDirectory() as scratch:
 
     def arm_entry(k, value):
         return lambda m: m["arms"][1].__setitem__(k, value)
-    not_pooled("another executable", "differ in executable_sha256",
+    not_pooled("another executable", "differ in arm slow.executable_sha256",
                manifest=setting("executable_sha256", "0" * 64))
-    not_pooled("another executable for one arm", "differ in arms",
+    not_pooled("another executable for one arm", "differ in arm fast.executable_sha256",
                manifest=arm_entry("executable_sha256", "0" * 64))
     edited("undigested", manifest=setting("executable_sha256", None))
     not_pooled("no executable digest in either", "records no sha256", first="undigested")
     not_pooled("another backend", "differ in backend", manifest=setting("backend", "multidev_cc"))
     not_pooled("other common arguments", "differ in common_args",
                manifest=setting("common_args", ["x"]))
-    not_pooled("other arm arguments", "differ in arms", manifest=arm_entry("args", ["0.002"]))
-    not_pooled("another arm environment", "differ in arms",
+    not_pooled("other arm arguments", "differ in arm fast.args", manifest=arm_entry("args", ["0.002"]))
+    not_pooled("another arm environment", "differ in arm fast.env.OMP_NUM_THREADS",
                manifest=arm_entry("env", {"OMP_NUM_THREADS": "2"}))
     not_pooled("another reference arm", "differ in arms", manifest=lambda m: m["arms"].reverse())
     not_pooled("another common environment", "differ in common_env.OMP_NUM_THREADS",
@@ -529,6 +579,10 @@ with tempfile.TemporaryDirectory() as scratch:
     claim("an incomplete run among the pooled ones is a fault of the pooled report",
           partial.returncode == 1
           and "is incomplete: 1 of 4 planned cells have no record" in partial.stdout)
+
+    interrupted = report_dirs("budget", "budget_cut")
+    claim("not pooled: a run interrupted before it recorded its kernel compiler",
+          interrupted.returncode == 2 and "does not record kernel_compilers" in interrupted.stderr)
 
     bad = drive("bad", "--rounds", "2", "--arm", "ok=0.001", "--arm", "fails=fail",
                 "--arm", "nonfinite=nonfinite")
@@ -581,10 +635,6 @@ with tempfile.TemporaryDirectory() as scratch:
           and drive("ocannl_arm", "--arm", "a=OCANNL_BACKEND=cc 1").returncode == 2
           and not (scratch / "ocannl_env").exists() and not (scratch / "ocannl_arm").exists())
 
-    def drive_exes(out, *argv):
-        return subprocess.run([sys.executable, str(driver_path), "--backend", "cc", "--out",
-                               str(scratch / out), *argv], env=env, capture_output=True, text=True)
-
     paired = drive_exes("arm_exe", "--rounds", "2", "--arm-exe", f"one={probe}",
                         "--arm-exe", f"two={probe}", "--arm", "two=0.002")
     paired_manifest = json.loads((scratch / "arm_exe/manifest.json").read_text())
@@ -611,10 +661,16 @@ with tempfile.TemporaryDirectory() as scratch:
     print(section[:section.index("## Resolved configuration")], end="")
     drive("record2", "--rounds", "2", "--reader", "record", "--metric", "step_ms.p50",
           "--metric", "compile_s", "--arm", "slow=record:4", "--arm", "fast=record:2")
+    # One arm of the second run trains to other losses: read from that run's own streams.
+    for stream in (scratch / "record2/cells").glob("*-fast/stdout"):
+        text = stream.read_text()
+        stream.write_text(text.replace("1.25", "1.5"))
+        if stream.read_text() == text:
+            raise SystemExit("FAIL: the probe's losses were not edited")
     record_pool = report_dirs("record", "record2")
     claim("pooled runner results compare the parity losses of every run's cells",
           record_pool.returncode == 0 and "| slow | 4 | 1 | (reference) |" in record_pool.stdout
-          and "| fast | 4 | 1 | identical |" in record_pool.stdout)
+          and "| fast | 4 | 2 | DIFFERENT |" in record_pool.stdout)
     not_pooled("other metrics", "differ in metrics", first="record",
                manifest=setting("metrics", ["step_ms.p50"]))
     claim("a metric that is no time field is refused",
