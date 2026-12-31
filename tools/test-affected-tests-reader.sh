@@ -1699,7 +1699,7 @@ if harness_leg 'negative controls'; then
     '$obj_libs{$o}{$_} = 1 for @libs' '1' \
     --files lib/stubbed_c.c -- @t3/runtest-t_stub
   control 'following generated inputs is what reaches a copied file' \
-    '$v{$rel} = 1 if !-e $rel' '$v{$rel} = 1 if 0 && !-e $rel' \
+    '$v{$rel} = 1 if (!-e $rel ||' '$v{$rel} = 1 if 0 && (!-e $rel ||' \
     --files cfg/base.cfg -- @t3/runtest-cfgread $opaque_all
   control 'reading the files a changed dune file makes is what reaches a consumer elsewhere' \
     '$n_made++ unless $read_by{$p}{$a->{name}}++;' '' \
