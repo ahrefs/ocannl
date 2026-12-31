@@ -354,6 +354,24 @@ let () =
         (has refusal "api-drift: arrayjit/lib/cap.mli at commit "
         && has refusal invalid && has refusal "does not parse"
         && not (has refusal "Syntaxerr"));
+      (* gh-ocannl-3213: Dune files the inventory step refuses. *)
+      let parserlib modules =
+        "(library (name parserlib) (public_name pkg.parserlib) (modules " ^ modules ^ "))\n"
+      in
+      write "tensor/dune" (parserlib "(:include modules.sexp)");
+      let refused = commit "Read a module list from another file" in
+      let refusal = read ~until:refused ~expect_exit:1 invalid in
+      p "a refused form in a Dune file names the file and the commit"
+        (has refusal ("api-drift: reading tensor/dune at commit " ^ refused)
+        && has refusal ":include in the modules field of a library stanza");
+      write "tensor/dune" (parserlib "parser");
+      let repaired = commit "Spell the module list out" in
+      write "tensor/dune" "(library (name parserlib)\n";
+      let unterminated = commit "Unterminated Dune file" in
+      let refusal = read ~until:unterminated ~expect_exit:1 repaired in
+      p "a Dune file that does not parse refuses, naming the file and the commit"
+        (has refusal ("api-drift: reading tensor/dune at commit " ^ unterminated));
+      write "tensor/dune" (parserlib "parser");
       (* gh-ocannl-3183: files a flag field includes. *)
       write "lib/dune"
         "(library (name first) (public_name pkg.first) (modules api) (flags (:include flags.sexp)))\n";
@@ -367,7 +385,7 @@ let () =
       let unterminated = commit "Unterminated included flags" in
       let refusal = read ~until:unterminated ~expect_exit:1 new_flags in
       p "an included file that does not parse refuses, naming the file and the commit"
-        (has refusal ("lib/flags.sexp at commit " ^ unterminated));
+        (has refusal ("api-drift: reading lib/flags.sexp at commit " ^ unterminated));
       (* The link is written to the index alone: creating one on disk needs a privilege on
          Windows. *)
       write "lib/target.sexp" "(-w -69)\n";
