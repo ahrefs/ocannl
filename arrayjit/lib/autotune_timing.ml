@@ -1586,13 +1586,12 @@ let time_calibrated_window ~batch ~depth ~singles ~repeats ~hopeless ~bounded ~t
     tw_load_before = load_before;
   }
 
-(* The end of Stage 1 as observers read it: the decision metadata and the probes. [phase] is the
-   caller's to fill. *)
-let completed_calibration ~timing ~state ~cal =
+(* The end of Stage 1 as observers read it: the decision metadata and the probes. *)
+let completed_calibration ~phase ~timing ~state ~cal =
   {
     completed_decision =
       {
-        phase = None;
+        phase;
         timing;
         depth = cal.cal_depth;
         cap = state.cs_queue_depth_cap;
@@ -1612,8 +1611,8 @@ let completed_calibration ~timing ~state ~cal =
   }
 
 (* Stage 4: assemble the timing-call trace record, deriving calibration launches from singles plus
-   completed probes. Caller-owned metadata ([phase], [tagged], and [timing_phase]) is filled by the
-   caller before publication. *)
+   completed probes. Caller-owned metadata ([tagged] and [timing_phase]) is filled by the caller
+   before publication. *)
 let assemble_timing_call ~cal ~completed ~timed ~result ~host_load ~setup_ms ~timed_ms =
   let calibration_singles = List.length cal.cal_singles in
   let calibration_probes = completed.completed_probes in
@@ -1651,8 +1650,8 @@ let publish_timing_call ~on_call call =
    {!publish_timing_call}. [on_calibrated] receives the calibration as it settles, so a caller still
    has it when the timed window raises; it is that caller's own bookkeeping, not an observer. *)
 let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:ratio ~prior_depth
-    ~started ~on_calibrated ~on_retry ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap
-    ~batch =
+    ~phase ~started ~on_calibrated ~on_retry ~retry_contended ~dispersion ~timing ~repeats
+    ~queue_depth_cap ~batch =
   (* The host-load reading the window's attribution starts from (gh-ocannl-1558): taken before
      calibration for a depth-1 window that resumes the singles; retaken inside
      [time_calibrated_window] for any fresh window. *)
@@ -1664,7 +1663,7 @@ let calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio:r
       ~bounded:(bounded_predicate ~window_bound_ms ~at_least_ms:queued_batch_ms ())
   in
   log_capped_depth_shortfall ~queue_depth_cap cal;
-  let completed = completed_calibration ~timing ~state ~cal in
+  let completed = completed_calibration ~phase ~timing ~state ~cal in
   on_calibrated completed;
   let setup_ms = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e6
   and decided = Mtime_clock.counter () in
@@ -1689,10 +1688,10 @@ let calibrate_and_time_with_retry_observer ~hopeless_against ~prior_depth ~on_re
     ~retry_contended ~dispersion ~timing ~repeats ~queue_depth_cap ~batch =
   let result, call =
     calibrate_and_time_from ~window_bound_ms:None ~hopeless_against ~hopeless_ratio ~prior_depth
-      ~started:(Mtime_clock.counter ()) ~on_calibrated:ignore ~on_retry ~retry_contended ~dispersion
-      ~timing ~repeats ~queue_depth_cap ~batch
+      ~phase ~started:(Mtime_clock.counter ()) ~on_calibrated:ignore ~on_retry ~retry_contended
+      ~dispersion ~timing ~repeats ~queue_depth_cap ~batch
   in
-  publish_timing_call ~on_call { call with decision = { call.decision with phase } };
+  publish_timing_call ~on_call call;
   result
 
 (* gh-ocannl-1556: raised by [time_routine] when its [stop] answers [true] -- before the warmup, or

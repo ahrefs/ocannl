@@ -176,10 +176,8 @@ module Make (D : Driver) = struct
         in
         let result, call =
           calibrate_and_time_from ~window_bound_ms ~hopeless_against ~hopeless_ratio ~prior_depth
-            ~started
-            ~on_calibrated:(fun c ->
-              calibration :=
-                Some { c with completed_decision = { c.completed_decision with phase } })
+            ~phase ~started
+            ~on_calibrated:(fun c -> calibration := Some c)
             ~on_retry ~timing ~repeats
             ~retry_contended:(retry_contended_window_for_backend (D.backend_facts cctx))
             ~dispersion:(dispersion_policy_for_backend (D.backend_facts cctx))
@@ -191,7 +189,6 @@ module Make (D : Driver) = struct
           {
             call with
             call_label = Some label;
-            decision = { call.decision with phase };
             tagged = tag_failures;
             timing_phase = !timing_phase;
             finals;

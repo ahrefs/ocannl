@@ -693,6 +693,7 @@ val calibrate_and_time_from :
   hopeless_against:float option ->
   hopeless_ratio:float ->
   prior_depth:int option ->
+  phase:string option ->
   started:Mtime_clock.counter ->
   on_calibrated:(completed_calibration -> unit) ->
   on_retry:(unit -> unit) ->
