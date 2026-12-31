@@ -260,8 +260,8 @@ let check_hip_batch_coverage ~fail:(module F : Refusals.FAIL) ~aliases ~estimate
       F.fail "%s is missing a HIP batch estimate" alias)
 
 let print_hip_slow_batches ~stanzas ~aliases =
-  (* Leave room for compilation and slot acquisition beyond the shard's 900 s bound. *)
-  let shard = (1800, "about five to seven minutes") in
+  (* Leave room for compilation and slot acquisition beyond the shard's 1500 s bound. *)
+  let shard = (2400, "about five to seven minutes") in
   let estimates =
     [
       ("slow-hip_scratch_budget", (900, "about one second"));

@@ -22935,8 +22935,11 @@
 ; The full widened census is partitioned by folded base-four descriptor ordinal (gh-ocannl-2186).
 ; No thinning: the aggregate retains every program. Each shard keeps the replay, both optimizer
 ; arms, the compiled anchors and the same coverage floors, under the per-test training lock.
-; Each shard gets 900 s including anchors. On tuf-amd-linux the slowest readings were
-; 846 s on cc and 834 s on discrete HIP (gh-ocannl-2879).
+; Each shard gets 1500 s including anchors (gh-ocannl-3198): about twice the 731 s that a shard took
+; on a quiet tuf-amd-linux on cc. While other work ran there, a shard took up to 948 s on cc and
+; 1020 s on discrete HIP (920 s at load 18). The bound is read after the last case. A shard that
+; never ends is ended by the runner's cap: 2400 s in the HIP commands of codegen_text_inventory,
+; 14400 s by default for a slow target.
 ; --check-shards audits the full widened census cheaply.
 ; The shards have no golden: their censuses differ from the default run by construction. Verdict
 ; claims and FINDING stderr lines judge them. The daily sweep's cc-oracle-widen unit still builds

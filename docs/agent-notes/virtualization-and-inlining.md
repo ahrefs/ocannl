@@ -578,7 +578,7 @@ files.
   inliner — run it before pushing such a change. That alias aggregates four locked
   `slow-virtual_inliner_oracle-widen-0` through `-3` shards (gh-ocannl-2186), selected by descriptor
   ordinal with its base-four digits XOR-folded, each retaining compiled anchors and reporting a
-  total elapsed time against a 900-second bound on stderr. Plain ordinal modulo four aligned with
+  total elapsed time against a 1500-second bound on stderr. Plain ordinal modulo four aligned with
   the repeating grammar and left shard 0 without inlined accumulate/reduce cases; folding the
   higher digits preserves balanced four-ordinal blocks while breaking that alignment.
   `runtest-virtual_inliner_oracle-shards` cheaply enumerates the full grammar and checks the

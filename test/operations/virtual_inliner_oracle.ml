@@ -1233,7 +1233,9 @@ let audit_shards () =
 let run_oracle () =
   let started = Mtime_clock.counter () in
   let seconds () = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e9 in
-  let bound = if Option.is_some shard then 900. else 1200. in
+  (* A shard's bound is grounded beside its rules in test/operations/dune. It is read once, after
+     the last case, so it judges growth; a loop that never ends is ended by the runner's cap. *)
+  let bound = if Option.is_some shard then 1500. else 1200. in
   let slice =
     Option.value_map shard ~default:"all" ~f:(fun i -> Printf.sprintf "%d/%d" i shard_count)
   in

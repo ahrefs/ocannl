@@ -1412,10 +1412,10 @@ from combined HIP batches. The comments estimate test action time. Allow extra t
 compilation and slot acquisition. Each runner invocation has its own cap.
 env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-hip_scratch_budget -j 4 # about one second
 env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-hip_scratch_tune_survives -j 4 # about thirty seconds
-env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 1800 build @test/operations/slow-virtual_inliner_oracle-widen-0 -j 4 # about five to seven minutes
-env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 1800 build @test/operations/slow-virtual_inliner_oracle-widen-1 -j 4 # about five to seven minutes
-env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 1800 build @test/operations/slow-virtual_inliner_oracle-widen-2 -j 4 # about five to seven minutes
-env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 1800 build @test/operations/slow-virtual_inliner_oracle-widen-3 -j 4 # about five to seven minutes
+env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 2400 build @test/operations/slow-virtual_inliner_oracle-widen-0 -j 4 # about five to seven minutes
+env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 2400 build @test/operations/slow-virtual_inliner_oracle-widen-1 -j 4 # about five to seven minutes
+env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 2400 build @test/operations/slow-virtual_inliner_oracle-widen-2 -j 4 # about five to seven minutes
+env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 2400 build @test/operations/slow-virtual_inliner_oracle-widen-3 -j 4 # about five to seven minutes
 env OCANNL_BACKEND=hip tools/test-run.sh run --expect-backend hip --cap 900 build @test/operations/slow-where_scope_generator-widen -j 4 # about two to three minutes
 
 == tests calling a backend's compiler with source of their own ==

@@ -98,7 +98,7 @@ let allowed =
     {
       golden = Golden "test/operations/codegen_text_inventory.expected";
       pattern =
-        {|^env OCANNL_BACKEND=hip tools/test-run\.sh run --expect-backend hip --cap 1800 build @test/operations/slow-virtual_inliner_oracle-widen-[0-3] -j 4 # about |};
+        {|^env OCANNL_BACKEND=hip tools/test-run\.sh run --expect-backend hip --cap 2400 build @test/operations/slow-virtual_inliner_oracle-widen-[0-3] -j 4 # about |};
       reason = "the fixed HIP runner cap including setup for one widened oracle shard";
     };
     {
