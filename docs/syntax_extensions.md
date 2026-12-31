@@ -351,6 +351,21 @@ Persistence between steps does not grant host access. To save a hand-written mom
 
 Advanced note: when a `~projections` parameter is in scope but no assignment-specific `~projections` argument is given -- the typical case in `tensor/operation.ml` -- the actual projections field for an assignment is computed by transforming the projections parameter according to hints regarding how tensor nodes relate to the given projections. Specifically, the identifiers `rhs1`, `t1`, `v1`, `g1` are "slot RHS1" of the projections, `rhs2`, `t2`, `v2`, `g2` are "slot RHS2", `lhs`, `t`, `v`, `g` are "slot LHS". Scalar constants are provided the projection directly, to make the automated derivation more expressive; this is supported both for literals, and (heuristically) for `!.` and `!..` embedding operators.
 
+### Operators that a `%cd` definition binds itself
+
+`%cd` replaces the operators below by its own operations, whatever their names are bound to. If the definition binds such a name, `%cd` refuses the use with an error that names it (gh-ocannl-3227). In `let%cd f ~pow:( **. ) dst a = dst =: a **. 2.0`, the caller's operator would otherwise be ignored without a word.
+
+- every assignment operator: `=:`, `=+`, `=:+`, and the others;
+- the [primitive operation](#primitive-operations) that an assignment applies to its operands, in infix or alphabetic form: `+` in `v =: v1 + v2`, `relu` in `v =: relu v1`, and also `pow`, `max` or `id`;
+- anywhere in the code that `%cd` translates, `**.`, `!.`, `!..` and the einsum operators (`++`, `@^^`, `+*`, `@^+`, `+++`) where their right operand reads as a spec;
+- `~~` in front of a [block comment](#block-comments).
+
+`%op` calls such an operator instead (see [above](#operators-that-the-definition-binds-itself)). In `%cd` most of these are not calls: they select the operation of an assignment, and their operands can be tensor nodes rather than tensors. To call your own, rename it: in `let%cd f ~power dst a = dst =: power a 2.0` the right-hand side is a tensor expression, whose result is assigned to `dst`. Its number is a tensor, so write `[%oc 2.0]` for a function that takes an OCaml float. Or escape the call: `dst =: [%oc a **. 2.0]`.
+
+Any other use of the name is OCaml's to resolve, and goes to your own: in `dst =: relu (add a b)` the assignment applies `relu`, and `add` is the parameter.
+
+The binders are function parameters and the patterns of `match` and `function` cases, as `%cd` has no local `let`. After an `open` of the `O` module of a `TDSL` or `NTDSL`, the names that `O` binds are the DSL's again: `NTDSL.O.(dst =: a **. 2.0)` is the DSL's power, whatever `**.` is outside. `%cd` cannot see which names any other `open` brings in: there it still refuses the names that the definition binds, and takes the others for its own operators. The special identifiers, such as `v` and `t1`, are not operators: their meaning in `%cd` holds also for parameters.
+
 ### Projection slot detection by naming convention
 
 In addition to the special identifiers (`t`, `t1`, `t2`, `lhs`, `rhs1`, etc.), the `%cd` syntax can detect projection slots from identifier and inline tensor definition names using prefix/suffix patterns. This is essential when defining backpropagation code that needs intermediate tensors with specific projections and shapes.

@@ -53,3 +53,6 @@ NTDSL.O.(a ++ spec) takes no gradient: true
 NTDSL.O.([ a; a ]) takes no gradient: true
 the innermost open chooses: TDSL.O.(a ++ spec) takes one: true
 %cd: ++ beside a parameter einsum1 copies the source: true
+%cd: a power of another name is called: true
+%cd: an operator in an operand is called: true
+%cd: under NTDSL.O, **. is the DSL's: true

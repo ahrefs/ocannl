@@ -146,6 +146,14 @@ files.
   operator's scope (`Ppx_op_late.scoped_iter`, which `guard_late` shares).
   `tensor_operand_evidence` does not: a labelled non-tensor passed as the left operand of an own `**.`
   is taken for a tensor and fails to type-check. Values are in `test_operand_own_names`.
+- `%cd` refuses such an operator instead of calling it (gh-ocannl-3227): most of those it replaces
+  select an assignment's operation over tensor nodes and are no calls, and one rule covers all.
+  `Ppx_cd.replaced_in_assignment` and `replaced_in_application` name what an expression replaces;
+  `translate` tests it against `own`, the names that the enclosing parameters and patterns bind.
+  A new operator in a table is covered, but a new arm that matches an operator by name must be added
+  to `replaced_in_application`. `own` is not `bad_pun_hints`: a pattern's variable is in the first only,
+  as it may label a tensor. An `open` of a DSL's `O` takes the names that `O` binds out of `own`.
+  `test_cd_own_operators` reads the operators from the tables.
 - The names that an expansion generates for an operator are qualified by the active DSL's `O`
   (`Ppx_shared.dsl_o_op`, gh-ocannl-3226), as a bare `einsum1` for `++` or `stack` for `[a; b]` was
   captured by a local function of that name. An arm that generates a new one must do the same. In an

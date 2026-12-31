@@ -199,6 +199,21 @@ let%cd assign_beside ~einsum1 dst a =
   ~~("assign_beside";
      dst =: a ++ "i => i")
 
+(* [%cd] refuses an own operator where it would replace it (gh-ocannl-3227, see
+   [test_cd_own_operators]). It calls one of another name, and one in an operand that keeps its
+   name. Under [NTDSL.O] the DSL's operator is meant. *)
+let%cd assign_other_name ~power dst a =
+  ~~("assign_other_name";
+     dst =: power a 2.0)
+
+let%cd assign_operand ~times:( *. ) dst a =
+  ~~("assign_operand";
+     dst =: neg (a *. a))
+
+let%cd assign_under_ntdsl ~pow:( **. ) dst a =
+  ~~("assign_under_ntdsl";
+     NTDSL.O.(dst =: a **. 2.0))
+
 (* An [open] of a DSL's operators chooses the DSL of the einsum operators under it. *)
 let%op under_ntdsl a = NTDSL.O.(a ++ "i => i")
 let%op under_tdsl a = NTDSL.O.(TDSL.O.(a ++ "i => i"))
@@ -352,13 +367,27 @@ let () =
     (not (differentiable (stack_under_ntdsl leaf)));
   Verdict.Claims.p "the innermost open chooses: TDSL.O.(a ++ spec) takes one"
     (differentiable (under_tdsl leaf));
-  let dst = NTDSL.term ~label:[ "dst" ] () in
-  let step = assign_beside ~einsum1:relu_einsum1 dst source in
-  let ctx, routine =
-    Train.to_routine
-      ~requests:[ (dst.Tensor.value, Materialize); (dst.Tensor.value, Observe) ]
-      ctx Ir.Indexing.Empty step
+  let assigns ctx what assign expected =
+    let dst = NTDSL.term ~label:[ "dst" ] () in
+    let ctx, routine =
+      Train.to_routine
+        ~requests:[ (dst.Tensor.value, Materialize); (dst.Tensor.value, Observe) ]
+        ctx Ir.Indexing.Empty (assign dst source)
+    in
+    Train.run ctx routine;
+    Verdict.Claims.pf "%%cd: %s" what
+      (Array.for_all2 Float.equal (Context.get_values ctx dst.Tensor.value) expected);
+    ctx
   in
-  Train.run ctx routine;
-  Verdict.Claims.p "%cd: ++ beside a parameter einsum1 copies the source"
-    (Array.for_all2 Float.equal (Context.get_values ctx dst.Tensor.value) [| 2.; -4.; 8.; -16. |])
+  let ctx =
+    assigns ctx "++ beside a parameter einsum1 copies the source"
+      (assign_beside ~einsum1:relu_einsum1)
+      [| 2.; -4.; 8.; -16. |]
+  in
+  let ctx = assigns ctx "a power of another name is called" (assign_other_name ~power:pow) relu in
+  let ctx =
+    assigns ctx "an operator in an operand is called" (assign_operand ~times:pow) neg_relu
+  in
+  ignore
+    (assigns ctx "under NTDSL.O, **. is the DSL's" (assign_under_ntdsl ~pow)
+       [| 4.; 16.; 64.; 256. |])

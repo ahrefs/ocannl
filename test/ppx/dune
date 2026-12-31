@@ -602,6 +602,20 @@
    ((pps ppx_ocannl)
     test_operand_own_names))))
 
+(test
+ ; ocannl-backend: none -- expands source strings and reads the error nodes; nothing is compiled.
+ (name test_cd_own_operators)
+ (package neural_nets_lib)
+ (modules test_cd_own_operators)
+ (deps ocannl_config)
+ (libraries
+  base
+  stdio
+  ppxlib
+  ppx_ocannl
+  neural_nets_lib.einsum_parser
+  arrayjit.verdict))
+
 ; Code used as an assignment operand is refused (gh-ocannl-2892). Expansion only: the refusals
 ; emit error nodes and do not compile.
 
