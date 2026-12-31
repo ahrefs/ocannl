@@ -1704,7 +1704,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - **A harness that runs a real dune chooses where it builds** (gh-ocannl-3210), and never takes it
   from the caller. One that builds this checkout's own code exports a `DUNE_BUILD_DIR` under its
   scratch directory, so a dune busy in the checkout's `_build` cannot end it
-  (`tools/test-comment-only-check.sh`, `tools/test-typecheck-scan-cases.sh`). One that builds
+  (`tools/test-comment-only-check.sh`, `tools/test-typecheck-scan-cases.sh`; CI's `#project` step
+  hands the latter its warm, idle `_build` with `--build-dir _build`, relative because dune
+  rebuilds everything when `DUNE_BUILD_DIR` names the same `_build` absolutely). One that builds
   throwaway projects unsets `DUNE_BUILD_DIR` and `DUNE_ROOT` before its first dune: inherited,
   they moved the fixtures' builds into the caller's tree, which failed legs of
   `tools/test-promote.sh`, `tools/test-test-run-digest.sh` and `tools/test-test-run-bisect.sh`,

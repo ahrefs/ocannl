@@ -23,8 +23,9 @@
 # The builds go to a directory under the scratch directory, whatever DUNE_BUILD_DIR the caller has:
 # a dune busy in the checkout's _build holds that directory's lock, and is no reason for this
 # harness to end (gh-ocannl-3210). --build-dir names another one, a relative DIR from the
-# checkout's root. CI's steps do not pass it: they run on historical checkouts too, whose harness
-# has no such option.
+# checkout's root: CI's #project step passes the _build its @check has just filled, where no other
+# dune runs. A relative DIR reaches dune as it is: made absolute, it has dune rebuild all of a
+# _build that was filled under the relative name.
 #
 # Another dune holding the lock of the directory used refuses every build the subject asks for,
 # which is no verdict on any of the above: the subject exits 75 (LOCK HELD) and this harness
@@ -66,12 +67,7 @@ build_dir=
 harness_own_option --build-dir build_dir 'a directory'
 harness_args "$@"
 harness_scratch typecheck-scan-cases
-root=$(CDPATH= cd -- "$script_dir/.." && pwd -P) || exit 2
-case $build_dir in
-  '') build_dir=$(cd "$TMP" && pwd -P)/engine-build-dir || exit 2 ;;
-  /*) ;;
-  *) build_dir=$root/$build_dir ;;
-esac
+[ -n "$build_dir" ] || build_dir=$(cd "$TMP" && pwd -P)/engine-build-dir || exit 2
 export DUNE_BUILD_DIR="$build_dir"
 # A CI step does not carry setup-ocaml's switch on its PATH: load it as the other toolchain
 # harnesses do, leaving a host with no opam to the counted skips below.
@@ -607,6 +603,7 @@ harness_leg_run '16: a checkout reached through a symbolic link checks as the di
 leg17() {
   local second="$TMP/t/second_table.ml" bad_stub="$TMP/t/bad_stub.txt" broken="$TMP/t/broken17.mli"
   local engine=$DUNE_BUILD_DIR/default/tools/scan_case_snippets.exe
+  case $engine in /*) ;; *) engine=$script_dir/../$engine ;; esac
   printf 'let cases = [ ("ok", {ocaml|let x = 1|ocaml}) ]\n' >"$second"
   printf 'val x : int\n' >"$bad_stub"
   printf 'val stand_in : no_such_type\n' >"$broken"
