@@ -280,6 +280,24 @@ module Path_without_inner_dsl = struct
          x + (x **. E.p))
 end
 
+(* The alias's name is written only where a signature declares it. *)
+module Has_alias_name = struct
+  module Ocannl_opened_dsl = TDSL
+end
+
+let%op power_alias_in_signature x =
+  x
+  *. NTDSL.O.(
+       if true then
+         let open! (
+           Has_alias_name :
+             sig
+               module Ocannl_opened_dsl : module type of TDSL
+             end)
+         in
+         x **. 2.0
+       else x **. 2.0)
+
 let%op power_dsl_replaced x =
   x
   *. NTDSL.O.(
@@ -498,6 +516,8 @@ let () =
     Path_with_inner_dsl.power [| 12.; 2. |];
   slope_is "the sum under an open whose path has it, with no inner DSL, has nothing from the sum"
     Path_without_inner_dsl.power [| 12.; 2. |];
+  slope_is "the power under a signature that declares the alias's name has nothing from the power"
+    power_alias_in_signature cut;
   slope_is "the power where a module without O replaces NTDSL has nothing from the power"
     power_dsl_replaced [| 9.; 0. |];
   slope_is "the power where NTDSL is unpacked under NTDSL.O has nothing from the power"

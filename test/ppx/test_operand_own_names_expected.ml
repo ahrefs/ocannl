@@ -1013,6 +1013,32 @@ module Path_without_inner_dsl =
           Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
             (fun () -> __ocannl_body x)
   end
+module Has_alias_name = struct module Ocannl_opened_dsl = TDSL end
+let power_alias_in_signature =
+  let open! TDSL.O in
+    let __ocannl_body x =
+      ( *.
+        ) ?node_label:(Some
+                         (Ir.Tnode.Label.concat
+                            [Ir.Tnode.Label.of_list
+                               ["power_alias_in_signature"];
+                            (x.Tensor.value).Ir.Tnode.label]))
+        x
+        (let module Ocannl_opened_dsl_ = NTDSL in
+           let open! NTDSL.O in
+             if true
+             then
+               let open! (Has_alias_name :
+                           sig module Ocannl_opened_dsl : module type of TDSL
+                           end) in
+                 Ocannl_opened_dsl_.O.( **. ) ?label:None x 2.0
+             else Ocannl_opened_dsl_.O.( **. ) ?label:None x 2.0) in
+    let __ocannl_scheme =
+      Tensor.Scheme.For_ppx.deferred ~name:"power_alias_in_signature"
+        ~arity:1 (function | x::[] -> __ocannl_body x | _ -> assert false) in
+    fun x ->
+      Tensor.Scheme.For_ppx.apply __ocannl_scheme [x]
+        (fun () -> __ocannl_body x)
 let power_dsl_replaced =
   let open! TDSL.O in
     let __ocannl_body x =
@@ -1106,7 +1132,7 @@ module DSL_modules =
                         (fun () -> my_op a (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:316"
+                ~name:"%op function at ./test_operand_own_names.ml:334"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1125,7 +1151,7 @@ module DSL_modules =
                         (fun () -> a **. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:320"
+                ~name:"%op function at ./test_operand_own_names.ml:338"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1152,7 +1178,7 @@ module DSL_modules =
                 (fun () -> TDSL.neg y) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:326"
+                ~name:"%op function at ./test_operand_own_names.ml:344"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1171,7 +1197,7 @@ module DSL_modules =
                         (fun () -> !. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:331"
+                ~name:"%op function at ./test_operand_own_names.ml:349"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1194,7 +1220,7 @@ module DSL_modules =
                         (fun () -> a |> double))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:335"
+                ~name:"%op function at ./test_operand_own_names.ml:353"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1213,7 +1239,7 @@ module DSL_modules =
                         (fun () -> a ++ "i => i"))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:340"
+                ~name:"%op function at ./test_operand_own_names.ml:358"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1229,7 +1255,7 @@ module DSL_modules =
                 (fun () -> TDSL.neg (TDSL.O.einsum1 ?label:None "i => i" a)) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:344"
+                ~name:"%op function at ./test_operand_own_names.ml:362"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1248,7 +1274,7 @@ module DSL_modules =
                         (fun () -> a **. (TDSL.number ?label:None 2.0)))) in
             let __ocannl_scheme =
               Tensor.Scheme.For_ppx.deferred
-                ~name:"%op function at ./test_operand_own_names.ml:349"
+                ~name:"%op function at ./test_operand_own_names.ml:367"
                 ~arity:1
                 (function | a::[] -> __ocannl_body a | _ -> assert false) in
             fun a ->
@@ -1581,6 +1607,9 @@ let () =
     slope_is
       "the sum under an open whose path has it, with no inner DSL, has nothing from the sum"
       Path_without_inner_dsl.power [|12.;2.|];
+    slope_is
+      "the power under a signature that declares the alias's name has nothing from the power"
+      power_alias_in_signature cut;
     slope_is
       "the power where a module without O replaces NTDSL has nothing from the power"
       power_dsl_replaced [|9.;0.|];
