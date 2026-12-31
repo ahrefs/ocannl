@@ -63,6 +63,9 @@ files.
   (gh-ocannl-2237), retaining the full `Tensor.op_fun` that `param`
   labels. Binary tensor/tensor and tensor/literal initializers are pinned by
   `test_initializer_heads` (expansion and compilation) and `op_initializer_heads` (cc values).
+  `op_initializer_heads` also holds the values of the einsum operators and of block tensors
+  (gh-ocannl-3252). A block tensor needs a `let` or another form around it there: an array or list
+  that is the whole initializer goes to `make_vb_nd`, which reads its leaves as floats.
   The symbol table has no ternary operator; named `fma` is covered alongside `add` and `relu`.
   The named-head negative control fails at `00229bff` (`20261116T210932Z-2276423`).
   Restoring both ppx sources to `bd88ebdc` makes the

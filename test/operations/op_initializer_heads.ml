@@ -153,6 +153,35 @@ let () =
       ("named div initializer", [%op { w = div 2.0 source }], [| 1.; -0.5; 0.25; -0.125 |]);
       ("named le initializer", [%op { w = source <= other }], [| 0.; 1.; 0.; 1. |]);
       ("named exp2 initializer", [%op { w = exp2 other }], [| 2.; 4.; 0.125; 16. |]);
+      (* gh-ocannl-3252: the einsum operators. Summing over [other] alone tells the operands apart,
+         and no two operators, nor the pointwise operation without its spec, give the same
+         values. *)
+      ("++ initializer", [%op { w = source ++ "i => " }], [| -10. |]);
+      ("@^^ initializer", [%op { w = source @^^ "i => " }], [| 8. |]);
+      ("+* initializer", [%op { w = source +* "i; j => i" other }], [| 8.; -16.; 32.; -64. |]);
+      ("+++ initializer", [%op { w = source +++ "i; j => i" other }], [| 12.; -12.; 36.; -60. |]);
+      ("@^+ initializer", [%op { w = source @^+ "i; j => i" other }], [| 6.; 0.; 12.; -12. |]);
+      ( "++^ initializer",
+        [%op { w = (source, other) ++^ "i; j => i^j" }],
+        [| 2.; -4.; 8.; -16.; 1.; 2.; -3.; 4. |] );
+      (* A list that is the whole initializer is read as numbers, so the block tensors are in the
+         body of a [let]. A parameter has no batch axes, so there is none in array syntax. *)
+      ( "block tensor initializer",
+        [%op
+          {
+            w =
+              (let first = source in
+               [ first; other ]);
+          }],
+        [| 2.; -4.; 8.; -16.; 1.; 2.; -3.; 4. |] );
+      ( "nested block tensor initializer",
+        [%op
+          {
+            w =
+              (let first = source in
+               [ (first, other); (other, first) ]);
+          }],
+        [| 2.; 1.; -4.; 2.; 8.; -3.; -16.; 4.; 1.; 2.; 2.; -4.; -3.; 8.; 4.; -16. |] );
       ("binary head", [%op (add : _) (source, other)], [| 3.; -2.; 5.; -12. |]);
       ( "binary head and tuple",
         [%op (add : _) ((source, other) : Tensor.t * Tensor.t)],
@@ -170,7 +199,12 @@ let () =
     List.concat_map cases ~f:(fun (_, t, _) ->
         [ (t.Tensor.value, Ir.Tnode.Materialize); (t.Tensor.value, Ir.Tnode.Observe) ])
   in
-  let combined = List.reduce_exn (List.map cases ~f:(fun (_, t, _) -> t)) ~f:TDSL.O.add in
+  (* The cases differ in shape, so their sums are what is combined. The [|->] closes the rows of a
+     sum: an input axis that it kept would widen the other parameters. *)
+  let combined =
+    List.map cases ~f:(fun (_, t, _) -> [%op t ++ "...|...->... => |->0"])
+    |> List.reduce_exn ~f:TDSL.O.add
+  in
   let ctx = Train.forward_once ~requests ctx combined in
   List.iter cases ~f:(fun (name, t, expected) ->
       pf "%s computes its expected values" name
