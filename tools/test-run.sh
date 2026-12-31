@@ -248,10 +248,15 @@
 # that check them, and a rule that reaches none (`@bin-smoke`, a generated
 # source) is named on stderr. Read: rule, alias, test and inline-test library
 # stanzas, `subdir` included, and in them literal paths, relative to the
-# stanza's directory: a whole atom, a whole `%{dep:P}`, `%{exe:P}` or
-# `%{read:P}`, a plain word of a `system` or `bash` line. NOT read: a path
-# spelled through a variable, inside a longer word or matched by a glob, an alias another alias depends on, a module the executable links. A
-# dune file that does not read (an `include`) is named on stderr.
+# stanza's directory, where they stand whole: an atom, or the payload of a
+# `%{dep:P}`, `%{exe:P}` or `%{read:P}`. NAME.exe anywhere else (a shell line,
+# a word under `chdir`, `--prog=P`, a path spelled through a variable, a
+# stanza of another kind) is not followed: its stanza is named on stderr as
+# left out, by that name alone, so perhaps for a namesake in another
+# directory. NOT read and NOT reported: a name itself built from a variable or
+# matched by a glob, a written file named anywhere else, an alias another
+# alias depends on, a module the executable links. A dune file that does not
+# read (an `include`) is named on stderr.
 # For anything past that -- a helper module or an inline-test library's source
 # names no test, and is reported on stderr -- `affected --files` follows the
 # build graph. Exit 0, every PATH found; 1, some PATH found nothing (the others are
@@ -1455,9 +1460,11 @@ alias_disabled_perl='
 # The rules that run a test's executable under another name (gh-ocannl-3230);
 # the header of `aliases` states what is read. Input: the executables, `--`,
 # the dune files. Output, tab-separated: "> EXE DIR ALIAS", a per-test alias
-# reached; "! EXE NOTE", a rule that reaches none; "? FILE", a file not read.
+# reached; "! EXE NOTE", a rule that reaches none; "~ EXE NOTE NAME", a
+# stanza with NAME, the base name of EXE, where no path is read;
+# "? FILE", a file not read.
 alias_runs_perl='
-  my (%exe, %readers);
+  my (%exe, %readers, @longer);
   while (@ARGV) { my $e = shift @ARGV; last if $e eq "--"; $exe{$e} = 1 }
   sub at_dir { # DIR PATH: the path from the root
     my ($dir, $path) = @_;
@@ -1475,28 +1482,37 @@ alias_runs_perl='
       next unless ref $s && @$s && !ref $s->[0];
       my ($kind, @fields) = @$s;
       if ($kind eq "subdir") { $walk->($file, at_dir($dir, shift @fields) || ".", \@fields); next }
-      next unless $kind =~ /^(?:rule|alias|tests?|library)$/;
-      my (@aliases, @targets, %reads, $inline);
+      unless ($kind =~ /^(?:rule|alias|tests?)$/ ||
+              ($kind eq "library" && grep { ref $_ && @$_ && $_->[0] eq "inline_tests" } @fields)) {
+        my @atoms = @fields;
+        @atoms = map { ref $_ ? @$_ : $_ } @atoms while grep { ref $_ } @atoms;
+        push @longer, { file => $file, kind => $kind, aliases => [], targets => [], reads => {}, text => \@atoms };
+        next;
+      }
+      my (@aliases, @targets, %reads, @text);
       my $read;
       $read = sub {
-        my ($x, $shell) = @_;
+        my ($x, $loose) = @_;
         unless (ref $x) {
-          # A path is a whole %{dep:P} payload or a whole atom, whatever its
-          # characters; only a shell line is taken apart, into its words.
-          my @paths = $x =~ /%\{(?:dep|exe|read|read-lines|read-strings):([^{}]+)\}/g;
-          if ($shell) { (my $line = $x) =~ s/%\{[^{}]*\}/ /g; push @paths, $line =~ m{[A-Za-z0-9_.+/-]+}g }
-          elsif ($x !~ /%\{/) { push @paths, $x }
-          $reads{at_dir($dir, $_)} = 1 for grep { !m{^/} } @paths;
+          # A path is a whole %{dep:P} payload or a whole atom. Where the atom
+          # may be more than a path, its text is kept, to be reported and not
+          # guessed at.
+          my @paths;
+          (my $rest = $x) =~ s/%\{(?:dep|exe|read|read-lines|read-strings):([^{}\/][^{}]*)\}/push @paths, $1; " "/ge;
+          push @paths, $x unless $loose || $x =~ m{%\{|^/};
+          push @text, $rest if $loose || $rest !~ m{^[A-Za-z0-9_.+][A-Za-z0-9_.+/-]*$};
+          $reads{at_dir($dir, $_)} = 1 for @paths;
           return;
         }
         my ($head, @args) = @$x;
-        $shell ||= defined $head && !ref $head && $head =~ /^(?:system|bash)$/;
+        # A shell line, and words read from another directory.
+        $loose ||= defined $head && !ref $head && $head =~ /^(?:system|bash|chdir)$/;
         # An action may name its targets where the rule does not.
         my $to = !defined $head || ref $head ? undef
           : $head =~ /^(?:with-(?:stdout|stderr|outputs)-to|write-file)$/ ? $args[0]
           : $head =~ /^copy#?$/ ? $args[1] : undef;
         push @targets, at_dir($dir, $to) if defined $to && !ref $to && $to !~ /%/;
-        $read->($_, $shell) for @$x;
+        $read->($_, $loose) for @$x;
       };
       for my $f (@fields) {
         my ($head, @args) = ref $f ? @$f : ($f);
@@ -1504,10 +1520,10 @@ alias_runs_perl='
         if ($head =~ /^alias(?:es)?$/ || ($kind eq "alias" && $head eq "name")) { push @aliases, @args }
         elsif ($head =~ /^names?$/) { push @aliases, map { "runtest-$_" } @args }
         elsif ($head =~ /^targets?$/) { push @targets, map { at_dir($dir, ref $_ ? $_->[1] : $_) } @args }
-        else { $inline = 1 if $head eq "inline_tests"; $read->($f) }
+        else { $read->($f) }
       }
-      next if $kind eq "library" && !$inline;
-      my $r = { file => $file, dir => $dir, aliases => \@aliases, targets => \@targets, reads => \%reads };
+      my $r = { file => $file, kind => $kind, dir => $dir, aliases => \@aliases, targets => \@targets, reads => \%reads, text => \@text };
+      push @longer, $r if @text;
       push @{ $readers{$_} }, $r for keys %reads;
     }
   };
@@ -1516,7 +1532,17 @@ alias_runs_perl='
     unless ($forms) { print "?\t$f\n"; next }
     $walk->($f, $f =~ m{^(.*)/[^/]+$} ? $1 : ".", $forms);
   }
+  sub what { # a stanza, for a reader
+    my ($r) = @_;
+    my @what = ((map { "alias $_" } @{ $r->{aliases} }), (map { "target $_" } @{ $r->{targets} }));
+    return "$r->{file} (" . (join(", ", @what) || "$r->{kind} stanza") . ")";
+  }
   for my $exe (sort keys %exe) {
+    my ($name) = $exe =~ m{([^/]+)$};
+    for my $r (grep { !$_->{reads}{$exe} } @longer) {
+      next unless grep { /(?<![\w.+-])\Q$name\E(?![\w-])/ } @{ $r->{text} };
+      print "~\t$exe\t", what($r), "\t$name\n";
+    }
     for my $run (@{ $readers{$exe} || [] }) {
       my (%seen, $found);
       my @queue = ($run);
@@ -1528,9 +1554,7 @@ alias_runs_perl='
         }
         push @queue, map { @{ $readers{$_} || [] } } @{ $r->{targets} };
       }
-      next if $found;
-      my @what = ((map { "alias $_" } @{ $run->{aliases} }), (map { "target $_" } @{ $run->{targets} }));
-      print "!\t$exe\t$run->{file} (", join(", ", @what) || "default alias", ")\n";
+      print "!\t$exe\t", what($run), "\n" unless $found;
     }
   }
 '
@@ -5329,8 +5353,9 @@ case $sub in
       $1 == "=" { listed[$2 "\t" $3]; next }
       $1 == ">" && !(($3 "\t" $4) in listed) { print "aliases: left out: dune lists no alias " $4 " in " $3 ", which runs " $2 }
       $1 == "!" { print "aliases: left out: a rule of " $3 " runs or reads " $2 " under no per-test alias" }
+      $1 == "~" { print "aliases: left out: " $3 " has " $4 " where no path is read, so it may run " $2 }
       $1 == "?" { print "aliases: left out: whatever " $2 " runs (unreadable or included dune stanzas)" }
-    ' "$run_dir/listing" "$run_dir/ran" | sort -u >&2
+    ' "$run_dir/listing" "$run_dir/ran" | LC_ALL=C sort -u >&2
     for al_fam in runtest slow train; do
       al_list=$(awk -F '\t' -v f="$al_fam" '$1 == f { print $2 }' "$run_dir/found" | sort -u)
       [ -n "$al_list" ] || continue

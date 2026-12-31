@@ -804,16 +804,24 @@ leg_132() {
 (rule (alias runtest-stranger) (action (run %{dep:deep/tool.exe})))
 (rule (alias runtest-comma) (action (run %{dep:deep,copy/tool.exe})))
 (rule (alias runtest-shelled) (action (system "./tool.exe | sort")))
+(rule (alias runtest-comma-shelled) (action (bash "./deep,copy/tool.exe")))
+(rule (alias runtest-option) (action (run cat --prog=./tool.exe)))
+(rule (alias runtest-variable) (action (run %{workspace_root}/ran/tool.exe)))
+(rule (alias runtest-elsewhere) (action (chdir deep (run cat ./tool.exe))))
+(cram (deps tool.exe))
+(rule (alias runtest-other) (action (system "./a-tool.exe my.tool.exe")))
 (rule (targets third.log "fourth log")
  (action (progn (with-stdout-to third.log (run %{exe:tool.exe})) (with-stdout-to "fourth log" (run %{exe:tool.exe} -v)))))
 (rule (alias runtest-third) (action (diff third.expected third.log)))
 (rule (alias runtest-fourth) (action (diff fourth.expected "fourth log")))
 (subdir deep (rule (alias runtest-below) (action (run %{dep:../tool.exe}))))
 DUNE
+  # A name where no path is read is reported, whichever directory it means.
+  local longer='has tool.exe where no path is read, so it may run ran/tool.exe'
   printf '(test (name reader) (deps ../tool.exe))\n' >"$repeat_root/ran/deep/dune"
   printf '(include rules.inc)\n' >"$repeat_root/ran-broken/dune"
   printf '%s\n' 'ran slow-direct' 'ran runtest-chained' 'ran runtest-stranger' 'ran smoke' \
-    'ran runtest-comma' 'ran runtest-shelled' 'ran runtest-third' 'ran runtest-fourth' \
+    'ran runtest-comma' 'ran runtest-third' 'ran runtest-fourth' \
     'ran/deep runtest-below' 'ran/deep runtest-reader' 'ran/deep,copy' 'ran/copy' >"$table"
   tf_aliases "$table" ran ran/tool.ml
   { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
@@ -821,18 +829,23 @@ DUNE
 @ran/deep/runtest-reader
 @ran/runtest-chained
 @ran/runtest-fourth
-@ran/runtest-shelled
 @ran/runtest-third
 # slow: outside dune runtest; dune build @slow runs them
-@ran/slow-direct" ] && [ "$tf_err" = 'aliases: left out: a rule of ran/dune (alias smoke) runs or reads ran/tool.exe under no per-test alias
+@ran/slow-direct" ] && [ "$tf_err" = "aliases: left out: a rule of ran/dune (alias smoke) runs or reads ran/tool.exe under no per-test alias
 aliases: left out: dune lists no alias runtest-unlisted in ran, which runs ran/tool.exe
-aliases: left out: whatever ran-broken/dune runs (unreadable or included dune stanzas)' ]; } ||
+aliases: left out: ran/dune (alias runtest-comma-shelled) $longer
+aliases: left out: ran/dune (alias runtest-elsewhere) $longer
+aliases: left out: ran/dune (alias runtest-option) $longer
+aliases: left out: ran/dune (alias runtest-shelled) $longer
+aliases: left out: ran/dune (alias runtest-variable) $longer
+aliases: left out: ran/dune (cram stanza) $longer
+aliases: left out: whatever ran-broken/dune runs (unreadable or included dune stanzas)" ]; } ||
     detail="exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
   # A path is its whole literal: the comma's directory has the rule, `copy` none.
   if [ -z "$detail" ]; then
     tf_aliases "$table" ran 'ran/deep,copy/tool.ml'
     { [ "$tf_rc" = 0 ] && [ "$tf_out" = "$head
-@ran/runtest-comma" ]; } || detail="comma: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
+@ran/runtest-comma" ] && grep -qF '(alias runtest-comma-shelled) has tool.exe where' <<<"$tf_err"; } || detail="comma: exit $tf_rc (want 0); out: $tf_out; err: $tf_err"
   fi
   if [ -z "$detail" ]; then
     tf_aliases "$table" ran ran/copy/tool.ml
