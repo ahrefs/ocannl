@@ -84,6 +84,10 @@ module Driver_backend = struct
   let display_name = Cuda_like_config.Hip.name
   let error_prefix = Cuda_like_config.Hip.error_prefix
   let graph_execs dev = dev.graph_execs
+
+  let memcpy_peer ~size_in_bytes ~dst_offset ~src_offset ~dst ~dst_dev ~src ~src_dev stream =
+    H.Stream.memcpy_peer ~size_in_bytes ~dst_offset ~src_offset ~dst ~dst_device:dst_dev.dev ~src
+      ~src_device:src_dev.dev stream
 end
 
 module Slab = Cuda_like_slab.Make (Driver_backend)
@@ -512,51 +516,10 @@ end = struct
     ensure_initialized ();
     H.Device.get_count ()
 
-  (* Per-ordinal initialization state and the opened-device cache (gh-ocannl-2693). See the
-     corresponding lock-order and retry note in [Cuda_backend]. *)
-  type ordinal_init = { lock : Stdlib.Mutex.t; mutable fifo_initialized : bool }
-
-  let devices_lock = Stdlib.Mutex.create ()
-  let devices : (int, device) Hashtbl.t = Hashtbl.create (module Int)
-  let published_devices : device list Atomic.t = Atomic.make []
-  let ordinal_inits : (int, ordinal_init) Hashtbl.t = Hashtbl.create (module Int)
-  let printf_fifo_refusal_reported = Atomic.make false
-
-  let ordinal_init_state ordinal =
-    Stdlib.Mutex.protect devices_lock (fun () ->
-        Hashtbl.find_or_add ordinal_inits ordinal ~default:(fun () ->
-            { lock = Stdlib.Mutex.create (); fifo_initialized = false }))
-
-  (* Lock-free snapshot of fully published devices so [at_exit] never blocks on or re-enters
-     [devices_lock] before bounded teardown starts. *)
-  let open_devices () = Atomic.get published_devices
-
   (* Bytes OCANNL has allocated on this device via [Slab], exact rather than the driver's
      granule-quantized [total - free] (gh-ocannl-289). Device-wide across contexts, matching the
      [Context.get_used_memory] contract. *)
   let get_used_memory (device : device) = Slab.used_memory device
-
-  let get_free_and_total_memory (device : device) =
-    set_ctx device.dev.primary_context;
-    Some (H.Device.get_free_and_total_mem ())
-
-  (* The merge buffer is the device's reserved single-tenant pool (id [merge_buffer_pool_id]); grow
-     it in place when a larger node arrives ([Slab.alloc_pool] overwrites the reserved entry). *)
-  let opt_alloc_merge_buffer ~size_in_bytes (device : device) : unit =
-    if device.merge_buffer_capacity < size_in_bytes || Option.is_none !(device.merge_buffer) then
-      Slab.alloc_pool device ~pool_id:merge_buffer_pool_id ~size_in_bytes
-
-  let%track4_sexp finalize_device (device : device) =
-    H.Context.set_current device.dev.primary_context;
-    H.Context.synchronize ();
-    (* gh-ocannl-344: constants are bump-packed, so several cache entries share one constant pool
-       slab; free each distinct [pool_id] exactly once (freeing per-entry would double-free / free a
-       sub-region pointer). [Slab.free_pool] frees the slab and drops its table entry. *)
-    Hashtbl.data device.constant_buffer_cache
-    |> List.map ~f:(fun (loc : Backend_intf.buffer_loc) -> loc.pool_id)
-    |> List.dedup_and_sort ~compare:Int.compare
-    |> List.iter ~f:(fun pool_id ->
-        Option.iter Slab.free_pool ~f:(fun free -> free device ~pool_id))
 
   (* Scratch validation runs on every link. Re-entering the driver there caused contention when
      several HIP processes shared an iGPU. Cache only successful reads so a transient failure in an
@@ -920,19 +883,80 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
 
   module Graph_capture = Cuda_like_graph_capture.Make (Driver_backend) (Slab)
 
+  let%track3_sexp connect ~(ordinal : int) : dev =
+    let dev = H.Device.get ~ordinal in
+    let primary_context : H.Context.t = H.Context.get_primary dev in
+    let timing_phase_probe =
+      lazy
+        (let attrs = device_attributes ~ordinal dev in
+         make_timing_phase_probe ~arch:attrs.gcn_arch_name ~period:(timing_phase_period attrs)
+           primary_context)
+    in
+    let timing_phase_lock = Stdlib.Mutex.create () in
+    let graph_execs = Backend_impl.Weak_registry.create () in
+    set_ctx primary_context;
+    { dev; primary_context; timing_phase_probe; timing_phase_lock; graph_execs }
+
+  let printf_fifo_refusal_reported = Atomic.make false
+
+  let set_printf_fifo_size size =
+    try H.Context.(set_limit PRINTF_FIFO_SIZE) size
+    with
+    | H.Hip_error { status; message }
+    when match H.sexp_of_result status with
+         | Sexp.Atom "HIP_ERROR_UNSUPPORTED_LIMIT" -> true
+         | _ -> false
+    ->
+      (* gh-ocannl-2747: AMD's ROCm runtime does not implement [hipLimitPrintfFifoSize]
+         (HIP-on-NVIDIA does). The key only sizes a debug buffer, so its refusal must not fail the
+         device open; the runtime keeps its own FIFO size. Every ordinal refuses alike, so say it
+         once. *)
+      if not (Atomic.exchange printf_fifo_refusal_reported true) then
+        Stdio.eprintf
+          "hip: ignoring hip_printf_fifo_size=%d: the HIP runtime does not support \
+           hipLimitPrintfFifoSize (%s: HIP_ERROR_UNSUPPORTED_LIMIT)\n\
+           %!"
+          size message
+
+  let stderr_collapse_lock = Stdlib.Mutex.create ()
+
+  (* gh-ocannl-1370: an assertions-enabled ROCr prints one [time stamps may be invalid.] per
+     recorded event, and events need a device and its stream, so the C stderr is replaced by the
+     collapsing stream here, once a HIP device is confirmed -- never in a process that probed HIP
+     and fell back to another backend ([Context.auto] with no HIP device). The lock is for
+     concurrent opens of distinct ordinals, which would race on the lazy thunk. *)
+  let collapse_stderr_noise () =
+    Stdlib.Mutex.protect stderr_collapse_lock (fun () ->
+        ignore (Lazy.force Utils.c_stderr_noise_collapsed : bool))
+
+  module Devices =
+    Cuda_like_device.Make (Driver_backend) (Slab)
+      (struct
+        let num_devices = num_devices
+        let connect = connect
+        let printf_fifo_key = "hip_printf_fifo_size"
+        let printf_fifo_size () = Utils.registered_int_or_unset ~arg_name:"hip_printf_fifo_size"
+        let set_printf_fifo_size = set_printf_fifo_size
+        let before_stream = collapse_stderr_noise
+      end)
+
+  let%track3_sexp get_device ~(ordinal : int) : device = Devices.get_device ~ordinal
+  let get_free_and_total_memory = Devices.get_free_and_total_memory
+  let await = Devices.await
+
   (* gh-ocannl-1036: destroy each device's stream at process exit. A HIP stream that is never
      destroyed makes the ROCm runtime report its 77 signals as leaked on stderr when the process
-     ends; the GC finalizer above does not run at exit, and would not destroy the stream if it did.
+     ends; a device's GC finalizer does not run at exit, and would not destroy the stream if it did.
      [H.Stream.destroy] synchronizes unboundedly, so it is called only once [is_ready] says there is
      nothing to wait for (see [Utils.bounded_exit_teardown]). Registered at module initialization,
      not when the first device opens: [at_exit] handlers run most-recent first, and every module
      that can reach this backend initializes after this one, so every handler that might still use a
-     stream runs before the streams go. The device records stay in [devices], so no GC finalizer
+     stream runs before the streams go. [Devices] keeps the device records, so no GC finalizer
      reaches a destroyed stream, and [H.Stream.destroy] is idempotent anyway. A process that never
-     opened a device finds [devices] empty and does nothing. One bound covers every device. *)
+     opened a device finds none open and does nothing. One bound covers every device. *)
   let () =
     Stdlib.at_exit (fun () ->
-        let devs = open_devices () in
+        let devs = Devices.open_devices () in
         if not (List.is_empty devs) then
           ignore
             (Utils.bounded_exit_teardown
@@ -945,149 +969,13 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                              ~f:(Result.iter ~f:(fun probe -> probe.release_host_ids ())))))
               : Utils.exit_teardown_outcome list))
 
-  let%track3_sexp get_device ~(ordinal : int) : device =
-    let n = num_devices () in
-    (* See the corresponding note in [Cuda_backend.get_device]. *)
-    if n = 0 then
-      raise
-      @@ Backend_intf.Backend_unavailable
-           { backend = name; detail = "the driver reports no HIP devices" };
-    if ordinal < 0 || n <= ordinal then
-      invalid_arg [%string "Exec_as_hip.get_device %{ordinal#Int}: not enough devices"];
-    match Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.find devices ordinal) with
-    | Some device -> device
-    | None ->
-        let init_state = ordinal_init_state ordinal in
-        Stdlib.Mutex.protect init_state.lock (fun () ->
-            match Stdlib.Mutex.protect devices_lock (fun () -> Hashtbl.find devices ordinal) with
-            | Some device -> device
-            | None ->
-                let dev = H.Device.get ~ordinal in
-                let primary_context : H.Context.t = H.Context.get_primary dev in
-                let timing_phase_probe =
-                  lazy
-                    (let attrs = device_attributes ~ordinal dev in
-                     make_timing_phase_probe ~arch:attrs.gcn_arch_name
-                       ~period:(timing_phase_period attrs) primary_context)
-                in
-                let timing_phase_lock = Stdlib.Mutex.create () in
-                let graph_execs = Backend_impl.Weak_registry.create () in
-                let dev =
-                  { dev; primary_context; timing_phase_probe; timing_phase_lock; graph_execs }
-                in
-                set_ctx primary_context;
-                if Utils.debug_log_from_routines () && not init_state.fifo_initialized then
-                  Utils.registered_int_or_unset ~arg_name:"hip_printf_fifo_size"
-                  |> Option.iter ~f:(fun size ->
-                      if size <= 0 then
-                        raise
-                          (Utils.Invalid_config_value
-                             {
-                               key = "hip_printf_fifo_size";
-                               value = Int.to_string size;
-                               expected = "a positive integer (bytes), or nothing to leave it unset";
-                             });
-                      try H.Context.(set_limit PRINTF_FIFO_SIZE) size
-                      with
-                      | H.Hip_error { status; message }
-                      when match H.sexp_of_result status with
-                           | Sexp.Atom "HIP_ERROR_UNSUPPORTED_LIMIT" -> true
-                           | _ -> false
-                      ->
-                        (* gh-ocannl-2747: AMD's ROCm runtime does not implement
-                           [hipLimitPrintfFifoSize] (HIP-on-NVIDIA does). The key only sizes a debug
-                           buffer, so its refusal must not fail the device open; the runtime keeps
-                           its own FIFO size. Every ordinal refuses alike, so say it once. *)
-                        if not (Atomic.exchange printf_fifo_refusal_reported true) then
-                          Stdio.eprintf
-                            "hip: ignoring hip_printf_fifo_size=%d: the HIP runtime does not \
-                             support hipLimitPrintfFifoSize (%s: HIP_ERROR_UNSUPPORTED_LIMIT)\n\
-                             %!"
-                            size message);
-                init_state.fifo_initialized <- true;
-                (* gh-ocannl-1370: an assertions-enabled ROCr prints one [time stamps may be
-                   invalid.] per recorded event, and events need a device and its stream, so the C
-                   stderr is replaced by the collapsing stream here, once a HIP device is confirmed
-                   -- never in a process that probed HIP and fell back to another backend
-                   ([Context.auto] with no HIP device). Serialized under [devices_lock] so
-                   concurrent opens of distinct ordinals cannot race on the lazy thunk. *)
-                Stdlib.Mutex.protect devices_lock (fun () ->
-                    ignore (Lazy.force Utils.c_stderr_noise_collapsed : bool));
-                (* With one compute stream per device, the runner (HIP stream) is created with the
-                   device. *)
-                let hip_stream = H.Stream.create ~non_blocking:true () in
-                let result = make_device dev hip_stream ~ordinal in
-                Stdlib.Gc.finalise finalize_device result;
-                Stdlib.Mutex.protect devices_lock (fun () ->
-                    Hashtbl.set devices ~key:ordinal ~data:result;
-                    Atomic.set published_devices (Hashtbl.data devices));
-                result)
-
-  let await (device : device) : unit =
-    set_ctx device.dev.primary_context;
-    (* Device-side [printf] is buffered outside the stream. On ROCm, stream synchronization can
-       return while the printf FIFO is still being copied to host stdout; use device synchronization
-       while routine logging is enabled so callers may safely close or restore stdout afterward. *)
-    if Utils.debug_log_from_routines () then H.Context.synchronize ()
-    else H.Stream.synchronize device.runner
-
   let is_idle (device : device) = H.Stream.is_ready device.runner
 
-  (* Transfers take {!Backend_intf.buffer_loc} and resolve to the concrete device pointer here,
-     against the device's private pool table. We pass [~length] explicitly to [memcpy_H_to_D] /
-     [memcpy_D_to_H]: without it the hipjit impl computes [size_in_bytes = full_size - offset],
-     which would reduce the copy to 0 bytes when the tensor is placed at an offset equal to its own
-     size (the common bump-packed case). *)
-  let from_host ~dst ~dst_loc hosted =
-    set_ctx @@ ctx_of dst;
-    let base = Slab.resolve_pool dst.device dst_loc in
-    let f src =
-      let full_bytes = Bigarray.Genarray.size_in_bytes src in
-      let elem_bytes = Bigarray.kind_size_in_bytes (Bigarray.Genarray.kind src) in
-      H.Stream.memcpy_H_to_D ~length:(full_bytes / elem_bytes) ~dst_offset:dst_loc.offset ~dst:base
-        ~src dst.device.runner
-    in
-    Ndarray.apply { f } hosted
+  module Transfer = Cuda_like_transfer.Make (Driver_backend) (Slab)
 
-  let to_host ~src ~src_loc hosted =
-    set_ctx @@ ctx_of src;
-    let base = Slab.resolve_pool src.device src_loc in
-    let f dst =
-      let full_bytes = Bigarray.Genarray.size_in_bytes dst in
-      let elem_bytes = Bigarray.kind_size_in_bytes (Bigarray.Genarray.kind dst) in
-      H.Stream.memcpy_D_to_H ~length:(full_bytes / elem_bytes) ~src_offset:src_loc.offset ~dst
-        ~src:base src.device.runner
-    in
-    Ndarray.apply { f } hosted
-
-  let device_to_device tn ~into_merge_buffer ~dst_loc ~dst ~src_loc ~src =
-    let dev = dst.device in
-    let same_device = dev.ordinal = src.device.ordinal in
-    let size_in_bytes = Tn.size_in_bytes_peek tn in
-    let src_base = Slab.resolve_pool src.device src_loc in
-    let src_offset = src_loc.offset in
-    let memcpy ~dst_base ~dst_offset =
-      if same_device then
-        H.Stream.memcpy_D_to_D ~size_in_bytes ~dst_offset ~src_offset ~dst:dst_base ~src:src_base
-          dst.device.runner
-      else
-        (* Note: unlike CUDA, HIP identifies peers by device rather than by context. *)
-        H.Stream.memcpy_peer ~size_in_bytes ~dst_offset ~src_offset ~dst:dst_base
-          ~dst_device:dst.device.dev.dev ~src:src_base ~src_device:src.device.dev.dev
-          dst.device.runner
-    in
-    match (into_merge_buffer, dst_loc) with
-    | No, None -> invalid_arg "Hip_backend.device_to_device: missing dst_loc"
-    | No, Some dst_loc ->
-        set_ctx @@ ctx_of dst;
-        let dst_base = Slab.resolve_pool dst.device dst_loc in
-        memcpy ~dst_base ~dst_offset:dst_loc.offset
-    | Copy, _ ->
-        set_ctx @@ ctx_of dst;
-        opt_alloc_merge_buffer ~size_in_bytes dst.device;
-        let loc = Option.value_exn ~here:[%here] !(dst.device.merge_buffer) in
-        let dst_base = Slab.resolve_pool dst.device loc in
-        memcpy ~dst_base ~dst_offset:loc.offset
+  let from_host = Transfer.from_host ~around:(fun copy -> copy ())
+  let to_host = Transfer.to_host
+  let device_to_device = Transfer.device_to_device
 
   (* One hiprtc program's code object. [program_id] identifies it, so a batch whose kernels come
      from the same program loads it once ([link_batch]). With the kernel code cache (gh-ocannl-1314)

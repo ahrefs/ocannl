@@ -53,6 +53,7 @@ let modules =
   @ [
       "cuda_backend.ml";
       "cuda_like_config.ml";
+      "cuda_like_device.ml";
       "cuda_like_launch.ml";
       (* CUDA's arm tables and descriptor, extracted from cuda_backend.ml (gh-ocannl-1214). *)
       "cuda_mma.ml";

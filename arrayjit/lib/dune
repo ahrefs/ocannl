@@ -218,10 +218,12 @@
   vendor_idents_cuda
   vendor_idents_hip
   cuda_like_config
+  cuda_like_device
   cuda_like_driver
   cuda_like_graph_capture
   cuda_like_launch
   cuda_like_slab
+  cuda_like_transfer
   cuda_mma
   cuda_limits
   metal_mma

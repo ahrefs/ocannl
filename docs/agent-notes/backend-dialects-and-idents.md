@@ -928,7 +928,7 @@ configuration.
   reports exactly 77 whatever the iteration count when it skips `hipStreamDestroy`, and a count
   equal to the number of undestroyed events when it skips `hipEventDestroy` instead. OCANNL shows
   the fixed 77, so its `Delimited_event` release discipline holds and the gap was process-exit
-  teardown (`Gc.finalise finalize_device` does not run at exit, and would not destroy the stream if
+  teardown (a device's GC finalizer does not run at exit, and would not destroy the stream if
   it did). Since gh-ocannl-1036 `hip_backend.ml` registers, at module initialization (so every
   handler a program registers runs before it), an `at_exit` that destroys each device's stream
   through `Utils.bounded_exit_teardown`: it polls every device's `H.Stream.is_ready` under ONE
