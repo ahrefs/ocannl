@@ -296,8 +296,14 @@
 # physical mkdir different existing prefixes. Already resolved roots still work.
 #
 # `repeat` runs each iteration through dune in a freshly cleaned, cache-disabled
-# build context, keeps its separate stdout/stderr and exit status, and compares
-# every pair. `--alone` adds `-j 1`,
+# build context, keeps its separate stdout/stderr and exit status, and groups
+# the iterations by the content of each (gh-ocannl-3201): the run's `versions`
+# lists the distinct contents and which iterations hold them, and `diffs/A-B.stdout`
+# is one content against the reference A, the first iteration of the commonest
+# behaviour. Two contents neither of which is the reference's have no diff
+# of their own; the iterations' records are there for one. The set also counts
+# the iterations that exited nonzero, for each test that failed (`failures`: a
+# line per iteration and test), named as tools/ci-failed-rules.sh lists it. `--alone` adds `-j 1`,
 # so no sibling dune action overlaps the selected target. Unlike `run`/`start`,
 # `repeat` never injects the GPU `-j` cap (see width_cap below): an isolation tool
 # runs at the width it is given, so on a capped box pass `--alone` or `-j` yourself. Its cap is per
@@ -334,12 +340,13 @@
 # the build context, plus the per-action TMPDIR and BUILD_PATH_PREFIX_MAP dune
 # adds) and runs dune's `--force` over the aliases, which re-runs their own
 # actions -- the golden diffs, a run-and-diff rule, an inline-test runner --
-# and rebuilds nothing. A pair compares dune's streams and status as above,
+# and rebuilds nothing. The comparison reads dune's streams and status as above,
 # plus the replayed rules' outputs, statuses and printed stdout (red) and
 # stderr (diagnostic). The first replay is also compared with the snapshot:
 # replays that agree with each other but not with dune's own run are REPLAY
 # DIVERGED (exit 1), a replay that did not reproduce the rules' conditions,
-# never a stable test. Refused before any iteration (exit 2, DIRECT REFUSED or
+# never a stable test. The failure counts name every operand, one that never
+# failed too. Refused before any iteration (exit 2, DIRECT REFUSED or
 # NOT RUN): a rule dune ran in a sandbox, an action outside the replayed forms,
 # a named test none of whose processes ran; a build phase that failed before
 # running a named test is BUILD FAILED with its status. The per-test cap
@@ -3022,7 +3029,10 @@ fresh_argv() { # operands
 # for both. Input: the alias list, then tools/action-durations.sh's `--tsv`
 # rows. `mode=timings` prints `fresh`'s per-alias line (fresh_timings);
 # `mode=rows` prints `ALIAS<TAB>ROW` for each row (1-based) that is the
-# alias's action (_direct_plan). Both pass `-v art="$compile_artifact_ere"`.
+# alias's action, and `mode=goldens` `ALIAS<TAB>TARGET` for each file such a row
+# made, ALIAS being the one test whose golden is compared with it: of several
+# the row is an action of, the one TARGET is most closely named after, and none
+# where two are named alike (_direct_plan). All pass `-v art="$compile_artifact_ere"`.
 #
 # A compile artifact, by its file name: what a compile, link, preprocess or
 # dependency step produces -- never a test's output. One copy, read by the
@@ -3051,13 +3061,16 @@ attribution_awk='
       if (b ~ art) return 0
       return index(b, pre ".") == 1
     }
+    function output_of(s) { # the target s is named after the test
+      if (produces(s, name)) return 1
+      # BASE-VARIANT names BASE.VARIANT.* (runtest-top_down_prec-extension)
+      return match(name, /-[^-]*$/) && produces(s, substr(name, 1, RSTART - 1) "." substr(name, RSTART + 1))
+    }
     function action_of(j, k, s) { # a target of row j is the alias action, or the test output
       for (k = 1; k <= ntg[j]; k++) {
         s = tg[j, k]
         if (s == "@" p || (rec && index(s, "@" d "/") == 1 && ends(s, "/" base))) return 1
-        if (produces(s, name)) return 1
-        # BASE-VARIANT names BASE.VARIANT.* (runtest-top_down_prec-extension)
-        if (match(name, /-[^-]*$/) && produces(s, substr(name, 1, RSTART - 1) "." substr(name, RSTART + 1))) return 1
+        if (output_of(s)) return 1
       }
       return 0
     }
@@ -3115,6 +3128,23 @@ attribution_awk='
         for (i = 1; i <= n; i++) {
           nh = split(hits[i], hl, " ")
           for (q = 1; q <= nh; q++) printf "%s\t%d\n", alias[i], hl[q]
+        }
+        exit 0
+      }
+      if (mode == "goldens") {
+        for (i = 1; i <= n; i++) {
+          nh = split(hits[i], hl, " ")
+          for (q = 1; q <= nh; q++) { claims[hl[q]]++; claimant[hl[q], claims[hl[q]]] = i }
+        }
+        for (j = 1; j <= m; j++) for (k = 1; k <= ntg[j]; k++) {
+          if (!claims[j] || tg[j, k] ~ /^[@(]/) continue
+          best = claims[j] == 1 ? claimant[j, 1] : 0; len = 0
+          for (q = 1; q <= claims[j] && claims[j] > 1; q++) {
+            named(claimant[j, q])
+            if (length(name) < len || !output_of(tg[j, k])) continue
+            best = length(name) > len ? claimant[j, q] : 0; len = length(name)
+          }
+          if (best) printf "%s\t%s\n", alias[best], tg[j, k]
         }
         exit 0
       }
@@ -5607,6 +5637,7 @@ case $sub in
     fi
     cut -f2- "$pdir/rows-dirs.tsv" >"$pdir/rows.tsv" &&
       awk -F '\t' -v mode=rows -v art="$compile_artifact_ere" "$attribution_awk" "$run_dir/direct-aliases" "$pdir/rows.tsv" >"$pdir/hits" &&
+      awk -F '\t' -v mode=goldens -v art="$compile_artifact_ere" "$attribution_awk" "$run_dir/direct-aliases" "$pdir/rows.tsv" >"$pdir/goldens" &&
       awk -F '\t' 'NR == FNR { row[FNR] = $0; next } { print $1 "\t" row[$2] }' \
         "$pdir/rows-dirs.tsv" "$pdir/hits" >"$pdir/rows" ||
       { echo "test-run: the build phase's processes could not be attributed" >&2; exit 126; }
