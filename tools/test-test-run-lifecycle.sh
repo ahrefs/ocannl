@@ -204,8 +204,15 @@ life_reap() {
 lifecycle_cleanup() { life_reap; life_lease_end; } # at exit: cleanup_fixture calls it
 life_start() {
   rm -f "$life_prefix.ready" "$life_prefix.release"
-  life_capture start --cap 0 hold
+  # In the background: with no cap on the run, the launcher's own deadline is what ends a `start`
+  # that never returns.
+  OCANNL_TOOL_TEST_RUNS=$life_runs LIFECYCLE_PREFIX=$life_prefix \
+    LIFECYCLE_TOKEN_HELPER=$TMP/ps_token.sh PATH=$life_bin:$PATH \
+    "$life_root/tools/test-run.sh" start --cap 0 hold >"$TMP/lifecycle.out" 2>"$TMP/lifecycle.err" &
+  life_pid=$!
+  life_wait_child
   life_check 0 '^started: ' 'start returns after publication'
+  [ "$life_rc" = 0 ] || return 1
   life_run=$(life paths run last)
   if ! await_fixture_ready "$life_prefix.ready"; then
     report 1 'lifecycle: Dune reached readiness'; return 1
