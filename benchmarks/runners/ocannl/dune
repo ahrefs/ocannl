@@ -138,6 +138,7 @@
   bench_retime
   bench_seed_parity
   bench_splice
+  gpt2_model
   ocannl
   stdio
   unix

@@ -3237,8 +3237,27 @@ files.
   not enough for the fused twin's companion coverage, because `Sched.aligned_chains` reads the whole
   routine, skipped nests included: `matmul_coverage_view` judges that twin on the code the fusion
   leaves, so a second consumer over the uncoalesced axes still refutes it. The untuned model takes
-  none of these leaves (`model_admits`): no cell has been measured. `schedule_coalesce`'s `cf*` legs
-  pin the op on both sides of its boundary, its `cot*` legs the seeds.
+  none of these leaves (`model_admits`). `schedule_coalesce`'s `cf*` legs pin the op on both sides
+  of its boundary, its `cot*` legs the seeds.
+  **They pay** (gh-ocannl-3209, at `ec8cd41ff`; `bench_rank_site`'s `qkv_tail` site under
+  `BENCH_FUSED_COLUMNS=1`, median paired ratio of 24 rounds, range over three processes). Pick =
+  the leaf `model_default` would take were they admitted, over what it takes; leaf = the fastest
+  fused `coal-n` leaf over the fastest uncoalesced one. `rog` is CUDA, `tuf` HIP with discrete memory.
+  The gain is the column tile a head narrower than the tile rules out; a 64-wide head has none. The
+  refusal is double: with a seeded incumbent `scalar_blocktile` refuses every fused leaf too, so
+  dropping `model_admits`' own arm changes nothing on CUDA and HIP. A batch axis of extent 1 gets no
+  fused seed ("the tail nest's depth does not match the reduction output's rank"), a program without
+  a batch axis does: the `gpt2` site's tuned search seeds `q`, `k` and `v` alike and crowned one.
+  HIP with unified memory and Metal were not timed. The numbers (the leaf ratios of the first and
+  third size are unresolved: some pairing stayed inside the spread of the identical pairs):
+
+  | `b,s,h,e,k` | rog pick | rog leaf | tuf pick | tuf leaf |
+  |---|---|---|---|---|
+  | `8,128,8,32,256` | same | 0.99 | 0.64 | 0.73-0.77 |
+  | `256,128,8,32,256` | 0.74 | 0.81 | 0.65-0.66 | 0.72-0.73 |
+  | `2,1024,12,64,768` | same | 1.00-1.01 | same | 1.00-1.05 |
+  | `8,128,16,16,256` | 0.64 | 0.68 | 0.40 | 0.48-0.49 |
+  | `32,128,12,32,384` | 0.70 | 0.85-0.86 | 0.69 | 0.79-0.80 |
 - **The branch has two layouts, named by `sk_coalesce : coalesce_layout option`** (gh-ocannl-1279):
   `Coalesce_columns` above (label `coal-n`), and `Coalesce_contraction` (label `coal-k`) for the
   attention out projection `d[b,s,j] += w[j,h,e] * x[b,s,h,e]`, whose contraction nest

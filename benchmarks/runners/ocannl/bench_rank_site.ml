@@ -7,9 +7,14 @@
    [BENCH_SITE_DIMS=m,n,k] (default [8192,32,4096]); - [qkv]: gpt2_mini's q/k/v projection
    [d[b,s,h,e] += w[h,e,k] * x[b,s,k]], whose column tile the coalesced branch's [coal-n] layout
    merges across heads (gh-ocannl-1165), at [BENCH_SITE_DIMS=b,s,h,e,k] (default [8,128,8,32,256]);
-   - [outproj]: its out projection [d[b,s,j] += w[j,h,e] * x[b,s,h,e]], whose contraction the
-   [coal-k] layout merges (gh-ocannl-1279), at [BENCH_SITE_DIMS=b,s,j,h,e] (default
-   [8,128,256,8,32]).
+   - [qkv_tail]: that projection, then a per-column bias and a relu, whose [coal-n] leaves fuse the
+   tail (gh-ocannl-1306), at the same dimensions; - [outproj]: its out projection [d[b,s,j] +=
+   w[j,h,e] * x[b,s,h,e]], whose contraction the [coal-k] layout merges (gh-ocannl-1279), at
+   [BENCH_SITE_DIMS=b,s,j,h,e] (default [8,128,256,8,32]); - [gpt2]: a forward pass of the GPT-2
+   graph of test/gpt2 with random weights, whose [q], [k] and [v] are [qkv_tail]'s product and bias
+   inside a real model, at [BENCH_SITE_DIMS=layers,seq,h,e,vocab] (default [1,128,8,32,1024]). It is
+   a program of many segments: read which seeds they get in the seeding census
+   ([autotune_log_seeding]) and the calibration rows, not in the whole-routine explain lines.
 
    [rank-site: seed] names the listing's plan, or [none] for the default pipeline.
 
@@ -25,7 +30,21 @@
    lines by label (benchmarks/gh1442_agreement.py). The labels are the ones [autotune_log] prints,
    which [model_explain] uses too. [anchor=true] marks the leaf [model_default] anchors its walk at
    under seeding, the seeded plan's own sketch (gh-ocannl-1477): a leaf must rank strictly below it.
-   Nothing here is a value check: the tuner's own validation and the timings are the point. *)
+   Nothing in those lines is a value check: the tuner's own validation and the timings are the
+   point.
+
+   [BENCH_FUSED_COLUMNS=1], with [BENCH_TUNE=1] on CUDA or HIP (gh-ocannl-3209): what
+   [Autotune.model_admits]' refusal of the fused [coal-n] leaves costs here. After the search, four
+   routines are re-timed together, each linked twice: what [Autotune.model_default] compiles
+   ([kept]), the leaf it would pick were those leaves admitted ([lifted]; [kept] again where none
+   ranks strictly below every admitted candidate), and the fused [coal-n] and the uncoalesced
+   whole-routine leaf the search itself read as fastest, taken from the rows it appends to config
+   [autotune_calibration_file], which must be set. [BENCH_RETIME_CALLS] (default 24, which balances
+   the visiting order for 4, 6 and 8 links) readings each. A round with a refused reading is dropped
+   whole. One [rank-site: duel] line per comparison carries [Bench_retime.controlled_ratio]'s
+   verdict and the median ratio of each identical pair ([base_repeat], [variant_repeat]), and the
+   outputs of all links must be equal: every input is a small dyadic, so every order sums exactly.
+   [zeros] counts the outputs the relu clipped. *)
 
 open Base
 open Ocannl
@@ -72,6 +91,175 @@ let with_candidate_sources ctx ~name run =
         Stdio.eprintf "rank-site: source label=%S path=%S\n%!" label path)
       (fun () -> run compile_name)
 
+let is_fused_columns (p : Autotune.sketch_params) =
+  p.sk_epilogue && match p.sk_coalesce with Some Autotune.Coalesce_columns -> true | _ -> false
+
+(* As the search and [model_explain] label a whole-routine sketch. *)
+let whole_label p = "W_sketch[" ^ Autotune.sketch_params_label p ^ "]"
+
+(* The whole-routine leaves the search seeds on [opt], from its own enumeration. *)
+let whole_leaves ctx opt =
+  let capabilities = Context.codegen_capabilities ctx and limits = Context.hardware_limits ctx in
+  (Autotune.search_seeding
+     ~census:(fun ~where:_ _ -> ())
+     ~capabilities ~is_gpu:true ~is_cpu:false ~limits ~static_indices:[] opt)
+    .Autotune.ss_whole
+
+(* What the search read for each candidate, by label: the calibration rows it appended to [file]
+   past [from] bytes. The search ranks a candidate by that same number, the least per-launch time of
+   its admitted window. *)
+let search_readings ~file ~from =
+  let text =
+    Stdio.In_channel.with_file file ~f:(fun ic ->
+        Stdio.In_channel.seek ic from;
+        Stdio.In_channel.input_all ic)
+  in
+  List.fold (String.split_lines text)
+    ~init:(Map.empty (module String))
+    ~f:(fun readings line ->
+      match Ir.Calibration.of_line line with
+      | None -> failwith ("bench_rank_site: unreadable calibration row: " ^ line)
+      | Some { admission = Admitted; measured_ms = Some ms; label; _ } ->
+          Map.update readings label ~f:(Option.value_map ~default:ms ~f:(Float.min ms))
+      | Some _ -> readings)
+
+let compile_leaf ctx ~name comp label =
+  let limits = Context.hardware_limits ctx in
+  let accum_prec = (Context.codegen_capabilities ctx).Ir.Backend_intf.accum_prec in
+  Context.compile ~name
+    ~lowered_transform:(fun opt ->
+      match List.find (whole_leaves ctx opt) ~f:(fun p -> String.equal (whole_label p) label) with
+      | None -> failwith ("bench_rank_site: the compile has no leaf " ^ label)
+      | Some p ->
+          Autotune.validate_segments_for_model ~limits
+            [
+              Ir.Schedule.or_raise_transform
+                (Autotune.apply_seeded_candidate ~accum_prec ~static_indices:[] p opt);
+            ])
+    ctx comp Ir.Indexing.Empty
+
+(* [timed]: {!search_readings} of the search. *)
+let fused_columns_duel ~site ~name ~timed ctx comp (result : Tensor.t) =
+  let leaves =
+    Context.lowered_for_decisions ~name ctx comp Ir.Indexing.Empty
+    |> Context.lowered_transform_input |> whole_leaves ctx
+  in
+  let labels ~f = List.filter leaves ~f |> List.map ~f:whole_label in
+  let fused = labels ~f:is_fused_columns in
+  let uncoalesced = labels ~f:(fun p -> Option.is_none p.Autotune.sk_coalesce) in
+  let fastest what among =
+    List.filter_map among ~f:(fun l -> Option.map (Map.find timed l) ~f:(fun ms -> (l, ms)))
+    |> List.min_elt ~compare:(fun (_, a) (_, b) -> Float.compare a b)
+    |> function
+    | Some (l, ms) ->
+        Stdio.printf "rank-site: fastest site=%s among=%S label=%S search_ms=%.6f\n%!" site what l
+          ms;
+        l
+    | None -> failwith (Printf.sprintf "bench_rank_site: the search timed no %s leaf" what)
+  in
+  let fastest_fused = fastest "fused coal-n" fused
+  and fastest_uncoalesced = fastest "uncoalesced" uncoalesced in
+  let links = ref 0 in
+  let link compile =
+    Int.incr links;
+    compile ~name:(Printf.sprintf "%s_duel%d" name !links)
+  in
+  let pick = ref None in
+  let compile_kept ~name =
+    Autotune.model_default ~name ~report:(fun c -> pick := Some c) ctx comp Ir.Indexing.Empty
+  in
+  let kept_link = link compile_kept in
+  let kept = (Option.value_exn !pick).Autotune.mc_label in
+  (* The walk's threshold is the best rank among the incumbent, its anchor and the admitted leaves,
+     and only a strictly better coalesced leaf displaces it, where the model visits those leaves at
+     all. *)
+  let coalesced = Autotune.model_ranks_coalesced ~limits:(Context.hardware_limits ctx) in
+  let lifted =
+    let ranked ~f =
+      (Autotune.model_explain ~name ~coalesced:true ctx comp Ir.Indexing.Empty).Autotune.x_routine
+      |> List.filter_map ~f:(fun (l, ex) ->
+          if f l ex then Option.map ex.Autotune.ex_rank_ms ~f:(fun ms -> (l, ms)) else None)
+      |> List.min_elt ~compare:(fun (_, a) (_, b) -> Float.compare a b)
+    in
+    match
+      ( ranked ~f:(fun l _ -> List.mem fused l ~equal:String.equal),
+        ranked ~f:(fun _ ex -> ex.ex_admitted) )
+    with
+    | Some (l, rank), Some (_, threshold) when coalesced && Float.(rank < threshold) -> l
+    | _ -> kept
+  in
+  let arms =
+    List.dedup_and_sort [ lifted; fastest_fused; fastest_uncoalesced ] ~compare:String.compare
+    |> List.filter ~f:(fun l -> not (String.equal l kept))
+  in
+  let compile label =
+    if String.equal label kept then compile_kept else fun ~name -> compile_leaf ctx ~name comp label
+  in
+  let first = (kept, kept_link) :: List.map arms ~f:(fun l -> (l, link (compile l))) in
+  (* The repeats are linked in the reverse order, so neither copy is always the older one. *)
+  let again = List.rev_map first ~f:(fun (l, _) -> (l, link (compile l))) in
+  let all = List.map (first @ again) ~f:snd in
+  let calls = Bench_retime.calls_of_env ~default:24 () in
+  let timing, readings = Bench_retime.retime ~calls all in
+  let complete =
+    Array.init calls ~f:(fun i -> List.for_all readings ~f:(fun r -> Option.is_some r.(i)))
+  in
+  let readings =
+    List.map readings ~f:(Array.mapi ~f:(fun i ms -> if complete.(i) then ms else None))
+  in
+  let n = List.length all in
+  let balance =
+    Bench_design.orders ~arms:n ~batches:calls
+    |> Array.filteri ~f:(fun i _ -> complete.(i))
+    |> Bench_design.balance ~arms:n
+  in
+  let balanced = balance.histograms_equal && balance.pairs_exchanged in
+  let k = List.length first in
+  let column links ~offset label =
+    let i, _ = List.findi_exn links ~f:(fun _ (l, _) -> String.equal l label) in
+    List.nth_exn readings (offset + i)
+  in
+  let base = column first ~offset:0 and repeat = column again ~offset:k in
+  let values =
+    List.map all ~f:(fun (ctx, routine) ->
+        Context.get_values (Context.run ctx routine) result.Tensor.value)
+  in
+  let equal_values = List.for_all values ~f:(Array.equal Float.equal (List.hd_exn values)) in
+  List.iter
+    [
+      ("lifted_over_kept", lifted, kept);
+      ("fused_over_uncoalesced", fastest_fused, fastest_uncoalesced);
+      ("fused_over_kept", fastest_fused, kept);
+    ]
+    ~f:(fun (what, variant, against) ->
+      if String.equal variant against then
+        Stdio.printf "rank-site: duel site=%s what=%s variant=%S base=%S verdict=same\n%!" site what
+          variant against
+      else
+        let r =
+          Bench_retime.controlled_ratio ~base:(base against) ~base_repeat:(repeat against)
+            ~variant:(base variant) ~variant_repeat:(repeat variant)
+        in
+        Stdio.printf
+          "rank-site: duel site=%s what=%s variant=%S base=%S verdict=%s ratio=%.4f effect_lo=%.4f \
+           effect_hi=%.4f base_repeat=%.4f variant_repeat=%.4f control_factor=%.4f rounds=%d/%d \
+           balanced=%b %s %s timing=%s\n\
+           %!"
+          site what variant against
+          (if not (balanced && r.treatment.resolved) then "unresolved"
+           else if Float.(r.effect_hi < 1.) then "faster"
+           else "slower")
+          r.treatment.ratio r.effect_lo r.effect_hi r.base_control.ratio r.variant_control.ratio
+          r.control_factor (Array.count complete ~f:Fn.id) calls balanced
+          (Bench_retime.spread_fields ~name:"variant_ms" (Bench_retime.spread_of (base variant)))
+          (Bench_retime.spread_fields ~name:"base_ms" (Bench_retime.spread_of (base against)))
+          (Autotune.timing_string timing));
+  if not equal_values then failwith "bench_rank_site: the duel's links computed different values";
+  let cells = List.hd_exn values in
+  Stdio.printf "rank-site: values site=%s links=%d equal=true zeros=%d/%d\n%!" site n
+    (Array.count cells ~f:(Float.equal 0.))
+    (Array.length cells)
+
 let () =
   Bench_harness.install_timing_trace ();
   let site = Option.value (Stdlib.Sys.getenv_opt "BENCH_SITE") ~default:"wgrad" in
@@ -82,7 +270,17 @@ let () =
   let tune = Option.equal String.equal (Stdlib.Sys.getenv_opt "BENCH_TUNE") (Some "1") in
   let cyc n m stride = Array.init n ~f:(fun c -> Float.of_int (1 + (c % m)) *. stride) in
   let cell idx = Float.of_int (1 + (Array.fold idx ~init:0 ~f:( + ) % 7)) *. 0.125 in
-  let name, comp =
+  (* Signed, and mixed from the index in order: exchanging two axes or skipping the relu changes the
+     result, which [cell]'s positive values and index sums would hide. In eighths within [-1, 1], so
+     a sum of products over any [k] here is exact in single precision. *)
+  let signed salt idx =
+    let mix acc i =
+      let h = acc lxor (i + 1) * 0x9E3779B1 land 0x7FFFFFFF in
+      h lxor (h lsr 15)
+    in
+    Float.of_int ((Array.fold idx ~init:salt ~f:mix % 17) - 8) *. 0.125
+  in
+  let name, result =
     match site with
     | "wgrad" ->
         let nb, ns, no, ni =
@@ -97,7 +295,7 @@ let () =
         let dy = NTDSL.ndarray (cyc (k * no) 7 0.25) ~label:[ "rs_dy" ] ~output_dims:[ k; no ] () in
         let x = NTDSL.ndarray (cyc (k * ni) 5 0.125) ~label:[ "rs_x" ] ~output_dims:[ k; ni ] () in
         let%op dw = dy +* "ko; ki => oi" x in
-        (Printf.sprintf "rs_wgrad_b%d" nb, Train.forward dw)
+        (Printf.sprintf "rs_wgrad_b%d" nb, dw)
     | "fp8mm" ->
         let m, n, k =
           match dims "8192,32,4096" with
@@ -110,7 +308,7 @@ let () =
         let b = NTDSL.init ~l:"rs_b" ~prec:Ir.Ops.fp8 ~i:[ n ] ~o:[ k ] ~f:fb () in
         let%op t = a * b in
         Ir.Tnode.update_prec t.Tensor.value Ir.Ops.single;
-        ("rs_fp8mm", Train.forward t)
+        ("rs_fp8mm", t)
     | "qkv" ->
         let nb, ns, nh, ne, nk =
           match dims "8,128,8,32,256" with
@@ -120,7 +318,22 @@ let () =
         let w = NTDSL.init ~l:"rs_wqkv" ~prec:Ir.Ops.single ~o:[ nh; ne ] ~i:[ nk ] ~f:cell () in
         let x = NTDSL.init ~l:"rs_xqkv" ~prec:Ir.Ops.single ~b:[ nb; ns ] ~o:[ nk ] ~f:cell () in
         let%op d = w * x in
-        (Printf.sprintf "rs_qkv_b%d" nb, Train.forward d)
+        (Printf.sprintf "rs_qkv_b%d" nb, d)
+    | "qkv_tail" ->
+        let nb, ns, nh, ne, nk =
+          match dims "8,128,8,32,256" with
+          | [ b; s; h; e; k ] -> (b, s, h, e, k)
+          | _ -> failwith "BENCH_SITE_DIMS must be b,s,h,e,k for the qkv_tail site"
+        in
+        let w =
+          NTDSL.init ~l:"rs_wqkvt" ~prec:Ir.Ops.single ~o:[ nh; ne ] ~i:[ nk ] ~f:(signed 1) ()
+        in
+        let x =
+          NTDSL.init ~l:"rs_xqkvt" ~prec:Ir.Ops.single ~b:[ nb; ns ] ~o:[ nk ] ~f:(signed 2) ()
+        in
+        let b = NTDSL.init ~l:"rs_bqkvt" ~prec:Ir.Ops.single ~o:[ nh; ne ] ~f:(signed 3) () in
+        let%op d = relu ((w * x) + b) in
+        (Printf.sprintf "rs_qkv_tail_b%d" nb, d)
     | "outproj" ->
         let nb, ns, nj, nh, ne =
           match dims "8,128,256,8,32" with
@@ -132,10 +345,42 @@ let () =
           NTDSL.init ~l:"rs_xout" ~prec:Ir.Ops.single ~b:[ nb; ns ] ~o:[ nh; ne ] ~f:cell ()
         in
         let%op d = w * x in
-        (Printf.sprintf "rs_outproj_b%d" nb, Train.forward d)
-    | other -> failwith ("BENCH_SITE must be wgrad, fp8mm, qkv or outproj, got " ^ other)
+        (Printf.sprintf "rs_outproj_b%d" nb, d)
+    | "gpt2" ->
+        let n_layers, seq_len, n_heads, d_head, vocab_size =
+          match dims "1,128,8,32,1024" with
+          | [ l; s; h; e; v ] -> (l, s, h, e, v)
+          | _ -> failwith "BENCH_SITE_DIMS must be layers,seq,h,e,vocab for the gpt2 site"
+        in
+        let d_model = n_heads * d_head in
+        let config =
+          {
+            Gpt2_model.vocab_size;
+            n_positions = seq_len;
+            d_model;
+            n_layers;
+            n_heads;
+            d_head;
+            d_ff = 4 * d_model;
+            epsilon = 1e-5;
+          }
+        in
+        let ids =
+          Nn_blocks.token_ids_of_array ~max_len:seq_len
+            (Array.init seq_len ~f:(fun i -> i * 7 % vocab_size))
+        in
+        ("rs_gpt2", Gpt2_model.gpt2 ~config ~src:Gpt2_model.Random ~seq_len () ids)
+    | other ->
+        failwith ("BENCH_SITE must be wgrad, fp8mm, qkv, qkv_tail, outproj or gpt2, got " ^ other)
   in
+  let comp = Train.forward result in
+  let duel = Option.equal String.equal (Stdlib.Sys.getenv_opt "BENCH_FUSED_COLUMNS") (Some "1") in
   let ctx = Context.auto () in
+  if duel && not (tune && (Context.backend_facts ctx).Ir.Backend_intf.seeds_untuned_default) then
+    failwith "bench_rank_site: BENCH_FUSED_COLUMNS=1 needs BENCH_TUNE=1 on CUDA or HIP";
+  let calibration_file = Utils.registered_text ~arg_name:"autotune_calibration_file" in
+  if duel && String.is_empty calibration_file then
+    failwith "bench_rank_site: BENCH_FUSED_COLUMNS=1 needs --ocannl_autotune_calibration_file=PATH";
   let ms = Option.value_map ~default:"n/a" ~f:(Printf.sprintf "%.6f") in
   let sum =
     Option.value_map ~default:"n/a" ~f:(fun xs ->
@@ -269,6 +514,13 @@ let () =
         print_seed (Option.value_or_thunk !observed ~default:listing_seed);
         result
     in
+    (* The rows, not [on_candidate_measured]: a replaced seam turns the search's hopeless-window cut
+       off. *)
+    let rows_before =
+      if duel && Stdlib.Sys.file_exists calibration_file then
+        Stdio.In_channel.with_file calibration_file ~f:Stdio.In_channel.length
+      else 0L
+    in
     let _ctx, _routine =
       if not phase_trace then run_tune ()
       else Bench_phase_trace.observe ~site ~emit:(fun line -> Stdio.eprintf "%s\n%!" line) run_tune
@@ -291,4 +543,7 @@ let () =
           site
           (Autotune.outcome_name r.Autotune.outcome)
           r.Autotune.best_label r.Autotune.best_ms r.Autotune.candidates_timed
-          (Autotune.finals_fields r) timing_decisions
+          (Autotune.finals_fields r) timing_decisions;
+        if duel then
+          let timed = search_readings ~file:calibration_file ~from:rows_before in
+          fused_columns_duel ~site ~name ~timed ctx comp result
