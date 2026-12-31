@@ -975,7 +975,8 @@ case ${1-} in
         unit = index($0, prefix) == 1 ? substr($0, length(prefix) + 1) : ""
         sum += (unit in weight) ? weight[unit] : light
       }
-      END { printf "%d\n", sum == int(sum) ? sum : int(sum) + 1 }
+      # Parenthesised: BWK awk refuses a bare comparison among the arguments of printf.
+      END { printf "%d\n", (sum == int(sum) ? sum : int(sum) + 1) }
     ' <"$2"
     ;;
   check-gap)
