@@ -452,7 +452,6 @@ validate_base_corpus() {
   rows=$(wc -l <"$dir/base.status" | tr -d ' ') || die "--base-corpus $dir: cannot read base.status"
   [ "$rows" = "$expected_rows" ] ||
     die "--base-corpus $dir: base.status has $rows row(s), expected $expected_rows"
-  exec 3<"$dir/base.status"
   for mode in $modes; do
     per_mode=0
     while IFS= read -r alias; do
@@ -480,8 +479,7 @@ validate_base_corpus() {
     [ "$per_mode" -gt 0 ] ||
       die "--base-corpus $dir: base.status records 0 emitted file(s) in the $mode build: nothing to compare"
     total=$((total + per_mode))
-  done
-  exec 3<&-
+  done 3<"$dir/base.status" # for the loop alone: an inherited 3 may hold a fleet slot's lock
   total_found=$(find "$dir/base" -type f | wc -l | tr -d ' ') ||
     die "--base-corpus $dir: cannot count files under $dir/base"
   [ "$total_found" = "$total" ] ||

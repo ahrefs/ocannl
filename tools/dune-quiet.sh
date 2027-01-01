@@ -25,11 +25,12 @@ eval "$(credential_env_scrub_text)" || {
   exit 2
 }
 
-status=0
+# Dune's stdout goes around the filter on a descriptor that is free: one this script inherited may
+# hold a fleet slot's lock, which has to reach dune. Bash 3.2 has no {fd}>&1 to choose it.
+out=3
+while { : >&"$out"; } 2>/dev/null; do out=$((out + 1)); done
+eval "exec $out>&1"
 # Prepush reads scan diagnostics while Dune still holds the run open.
-{
-  dune "$@" 2>&1 1>&3 3>&- \
-    | grep --line-buffered -vE 'Warning: (corrupt \.drectve at end of def file|\.drectve .* unrecognized)' >&2
-  status=${PIPESTATUS[0]}
-} 3>&1
-exit "$status"
+eval "exec dune \"\$@\" 2>&1 1>&$out $out>&-" \
+  | grep --line-buffered -vE 'Warning: (corrupt \.drectve at end of def file|\.drectve .* unrecognized)' >&2
+exit "${PIPESTATUS[0]}"

@@ -27,6 +27,26 @@ if harness_leg 'a cross-cutting refusal carries the merged tree and its reason #
   else report 1 "the refusal prints its reason and remains the merge's own failure when the base's reason differs" \
     "exits $merge_rc/$rc; $(cat "$TMP/owed-reason-merge" "$TMP/out")"; fi
 fi
+# A caller's descriptor 3 may hold a fleet slot's lock: a build started without it outlives the
+# slot unseen once the script dies (gh-ocannl-3243).
+if harness_leg 'the builds after a record check keep the caller'"'"'s descriptor 3 #owed-descriptor'; then
+  R=$APART
+  printf '%s\n' '@a/runtest-first' >"$TMP/held-tier"
+  mkdir -p "$TMP/heldbin"
+  cat >"$TMP/heldbin/dune" <<FAKE
+#!/bin/sh
+printf '%s\n' "\$*" >&3
+exec "$TMP/dunebin/dune" "\$@"
+FAKE
+  chmod +x "$TMP/heldbin/dune"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_FULL FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/held-tier \
+    run "$TMP/heldbin" 3>"$TMP/held"
+  if [ "$rc" = 0 ] && has "owed-run: admitted run of" && [ "$(cat "$TMP/held")" = "$COMPILE
+build --root . -j 4 @a/runtest-first" ]; then
+    report 0 'the compile tier and the tests tier after the record check both hold it'
+  else report 1 'the compile tier and the tests tier after the record check both hold it' \
+    "exit $rc; on 3: $(cat "$TMP/held"); $(cat "$TMP/out")"; fi
+fi
 if harness_leg 'what is OWED is read from the head'"'"'s record, and every other record refuses #owed'; then
   printf '%s\n' '@a/runtest-first' >"$TMP/owed-tier"
   R=$APART
