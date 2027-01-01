@@ -48,9 +48,17 @@ runner=$R/tools/test-run
 cat >"$runner".sh <<'FAKE'
 #!/bin/sh
 case ${DC_CASE-} in refused) echo "SLOT REFUSED"; exit 75 ;; esac
+cd "${OCANNL_TOOL_TESTRUN_TREE:-${DUNE_ROOT:-.}}" || exit 2
 args=" $* " lib=${OCAMLPATH%%:*}/cudajit rc=0
 while [ "$1" != --build-dir ]; do shift; done
-dir=$2 log=$(mktemp "$DC_LOGS/log.XXXXXX")
+dir=$2 record=$(mktemp -d "$DC_LOGS/run.XXXXXX")
+log=$record/log
+git rev-parse HEAD >"$record/head"
+: >"$record/dirty"
+case ${DC_CASE-} in
+  commit) echo 0123456789 >"$record/head" ;;
+  dirty) echo ' M stand-in' >"$record/dirty" ;;
+esac
 compile=$lib/cuda link="-I $lib/cuda $lib/cuda/cuda.cmxa" other=$lib/nvrtc
 case $args in
   *" @check "*)
@@ -59,6 +67,9 @@ case $args in
       link) link=$DC_SWITCH/cuda/cuda.cmxa ;;
       archive) link="-I $lib/cuda" ;;
       other) other=$DC_SWITCH/nvrtc ;;
+      space) compile="$compile -I '/old switch/lib/cudajit/cuda'" ;;
+      paren) link="$link '/old(1)/lib/cudajit/cuda/cuda.cmxa'" ;;
+      nested) other="$lib -I /old$lib" ;;
       absent) compile=/usr/lib/ctypes ;;
       build) rc=1 ;;
       alert) echo 'Alert deprecated: Cuda.old' ;;
@@ -77,7 +88,8 @@ LOG
     if [ "${DC_CASE-}" = skipped ]; then echo "cudajit stub agreement: SKIPPED"
     elif ! cmp -s stand-in "$lib/planted.mli"; then
       echo 'File "arrayjit/vendor_stubs/cudajit/planted.mli", line 1, characters 0-0:'; rc=1
-      echo '+++ b/default/arrayjit/vendor_stubs/cudajit/planted.mli.installed'
+      [ "${DUNE_DIFF_COMMAND-}" != 'diff -u' ] ||
+        printf '\033[1m+++ default/arrayjit/vendor_stubs/cudajit/planted.mli.installed\033[0m\n'
       if [ "${DC_CASE-}" = rule ]; then
         echo 'File "arrayjit/vendor_stubs/cudajit/dune", lines 20-23, characters 0-125:'
         echo 'Error: File unavailable: absent.mli'
@@ -123,7 +135,7 @@ fixture() { [ "$fixture_ok" = 1 ] || { harness_abandon "the planted repositories
 
 passes() {
   fixture || return
-  local sha
+  local sha c tree
   sha=$(git -C "$R" rev-parse old)
   run old cudajit pin
   expect "a candidate equal to the pin" 0 "$out" "dependency-candidate: PASSED"
@@ -135,6 +147,13 @@ passes() {
   expect "a candidate with the consumer's copy promoted" 0 "$out" "| differs: the pin and the copies land together |"
   GIT_DIR=$R/.git GIT_WORK_TREE=$R run new cudajit next
   expect "the same as a git hook runs it" 0 "$out" "| consumer $(git -C "$R" rev-parse new) | exit 0 |"
+  # The caller's settings name the consumer's tree: master, built there, would agree.
+  for c in OCANNL_TOOL_TESTRUN_TREE="$R" DUNE_ROOT="$R" DUNE_DIFF_COMMAND=-; do
+    (export "$c" && run new cudajit next && exit "$rc")
+    rc=$?
+    expect "the same under ${c%%=*}" 0 "$out" "| differs: the pin and the copies land together |"
+    runs=$((runs + 1))
+  done
 }
 refuses() {
   fixture || return
@@ -147,6 +166,11 @@ refuses() {
 compile|master: paths outside the prefix: $DC_SWITCH/cuda
 link|consumer: paths outside the prefix: $DC_SWITCH/cuda/cuda.cmxa
 other|consumer: paths outside the prefix: $DC_SWITCH/nvrtc
+space|master: paths outside the prefix: /old switch/lib/cudajit/cuda
+paren|consumer: paths outside the prefix: /old(1)/lib/cudajit/cuda/cuda.cmxa
+nested|consumer: paths outside the prefix: /old/
+commit|master-build: $DC_LOGS/run.
+dirty|consumer-standin: $DC_LOGS/run.
 absent|master: no compile command names
 archive|consumer: no link command names
 query|ocamlfind query cudajit names $DC_SWITCH
@@ -168,7 +192,7 @@ left_out() { # the negative control of the table's own check: a tree is not buil
   local tree mutant
   for tree in master consumer; do
     mutant=$TMP/without-$tree
-    mkdir -p "$mutant" && cp "$script_dir/credential-env.sh" "$script_dir/device-probe.sh" \
+    mkdir -p "$mutant" && cp "$script_dir/checkout-record.sh" "$script_dir/credential-env.sh" "$script_dir/device-probe.sh" \
       "$script_dir/scratch-worktree.sh" "$mutant/" &&
       harness_line_mutant "$subject" "$mutant/dependency-candidate.sh" "tree_checks $tree \"\$$tree\"" : &&
       chmod +x "$mutant/dependency-candidate.sh" ||
@@ -193,6 +217,12 @@ no_evidence() {
   run old cudajit pin
   expect "an uncommitted consumer" 2 "$err" "has uncommitted changes"
   git -C "$R" checkout -q -- stand-in
+  git -C "$R" config status.showUntrackedFiles no
+  touch "$R/new"
+  run old cudajit pin
+  expect "a consumer with a new file its configuration hides" 2 "$err" "has uncommitted changes"
+  rm -f "$R/new"
+  untouched
 }
 harness_leg_run '1: a candidate that holds' passes
 harness_leg_run '2: each check that does not hold' refuses

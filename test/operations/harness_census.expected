@@ -304,6 +304,7 @@ tools/test-compare-bounded-outcomes.sh	tools/compare-bounded-outcomes.py
 tools/test-compare-bounded-outcomes.sh	tools/opam-env.sh
 tools/test-compare-bounded-outcomes.sh	tools/test-compare-bounded-outcomes.sh
 tools/test-dependency-candidate.sh	scripts/harness-support.sh
+tools/test-dependency-candidate.sh	tools/checkout-record.sh
 tools/test-dependency-candidate.sh	tools/credential-env.sh
 tools/test-dependency-candidate.sh	tools/dependency-candidate.sh
 tools/test-dependency-candidate.sh	tools/device-probe.sh

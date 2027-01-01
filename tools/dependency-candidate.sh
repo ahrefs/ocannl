@@ -8,13 +8,13 @@
 # commit, tag or branch of it, cloned from github.com/lukstafi, or from REPO (a URL or an absolute
 # path). The candidate is built and installed into DIR/prefix, where DIR must not exist yet, and
 # put first on OCAMLPATH. CONSUMER defaults to the repository holding this script; its HEAD commit
-# is what is tried, so one with uncommitted changes is refused. Master is the branch's tip, fetched
+# is what is tried, so one with uncommitted changes, untracked files included, is refused. Master is the branch's tip, fetched
 # from CONSUMER's remote for lukstafi/ocannl-staging, or REV of --master, as CONSUMER has it.
 #
 # Each of the two is checked out in a throwaway worktree and built there through its own
-# tools/test-run.sh, from an empty build directory, in the dev profile and without dune's cache. Per
-# tree, each of these must hold:
-#   build         `@check` and bin/device_props.exe build
+# tools/test-run.sh, from an empty build directory, in the dev profile and without dune's cache. What
+# the caller's environment says to dune or to OCANNL is dropped. Per tree, each of these must hold:
+#   build         `@check` and bin/device_props.exe build, in a run whose record names that commit
 #   alerts        and print no deprecation alert
 #   compile       the commands compiling arrayjit's backend library name PACKAGE's directories
 #   link          the command linking bin/device_props.exe names archives (.cmxa) of PACKAGE. In both,
@@ -31,7 +31,7 @@
 # did not hold, whatever the reason.
 #
 # stdout is the evidence for the PR, in Markdown, also kept as DIR/evidence.md; stderr the progress.
-# The builds' own output is in DIR, and their logs in the run records it names.
+# The builds' output and logs, without colour, are in DIR too, and the run records are named.
 #
 # Exit status: 0 everything holds, 1 something does not, 2 no evidence: a usage error, a refusal
 # above, or a candidate that does not resolve, build or install.
@@ -88,9 +88,14 @@ done
 # shellcheck source=device-probe.sh
 . "$here/device-probe.sh" && [ -n "${probe_perl:-}" ] || die "cannot read $here/device-probe.sh"
 repo=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $repo"
-[ -z "$(git -C "$repo" status --porcelain)" ] ||
+# shellcheck source=checkout-record.sh
+. "$here/checkout-record.sh" || die "cannot read $here/checkout-record.sh"
+scratch_worktree_open
+(cd "$repo" && record_checkout "$tmp")
+[ -s "$tmp/head" ] && [ -f "$tmp/dirty" ] || die "cannot read the commit and state of $repo"
+[ ! -s "$tmp/dirty" ] ||
   die "$repo has uncommitted changes, which a build of its HEAD commit would leave out: commit them first"
-consumer=$(git -C "$repo" rev-parse --verify --quiet 'HEAD^{commit}') || die "$repo has no commit"
+consumer=$(cat "$tmp/head")
 if [ -n "$master_rev" ]; then
   master=$(git -C "$repo" rev-parse --verify --quiet "${master_rev}^{commit}") ||
     die "--master does not resolve to a commit: $master_rev"
@@ -118,8 +123,14 @@ git -C "$out/dependency" checkout --quiet --detach "$candidate" || die "cannot c
 # shellcheck source=credential-env.sh
 . "$here/credential-env.sh" || die "cannot read $here/credential-env.sh"
 eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$credential_env_left"
-# A release profile would hide the deprecation alerts.
-unset DUNE_BUILD_DIR DUNE_PROFILE
+# Another root, tree or build directory would build something else than the table says, another
+# profile hide the alerts, and another way to show a diff hide what differs: none is the caller's to set.
+while IFS= read -r name; do
+  case $name in
+    [Oo][Cc][Aa][Nn][Nn][Ll]_* | DUNE_* | OCAMLPARAM | CLICOLOR | CLICOLOR_FORCE) unset "$name" ;;
+  esac
+done < <(compgen -e)
+export DUNE_DIFF_COMMAND='diff -u'
 echo "$me: building $pkg $candidate" >&2
 (cd "$out/dependency" && dune build --root . @install -j "$jobs" && dune install --root . --prefix "$prefix") \
   >"$out/install.out" 2>&1 || { tail -n 40 "$out/install.out" >&2; die "$pkg $candidate does not build and install"; }
@@ -133,12 +144,11 @@ cell() { printf -v "cell_$1_$2" '%s' "$3"; }
 
 # package_paths FILE: one `compile PATH`, `link PATH` or `outside PATH` line for each path through a
 # lib/$pkg directory that the commands in FILE name; a link's search paths are no evidence of what
-# it linked, so only its archives are named.
+# it linked, so only its archives are named. Each `/lib/$pkg` is judged by the text before it, which
+# must be the prefix as a whole path: one in a quoted path, or in a form not foreseen, is outside.
 package_paths() {
   perl -e '
     my ($pkg, $backend, $prefix, $file) = @ARGV;
-    my $name = quotemeta $pkg;
-    my $in = quotemeta "$prefix/lib/$pkg";
     my %seen;
     open my $log, "<", $file or die "$file: $!\n";
     while (my $line = <$log>) {
@@ -146,9 +156,16 @@ package_paths() {
       my @kinds;
       push @kinds, "compile" if $line =~ m{ -o arrayjit/lib/\.${backend}_backend\.objs/\S+/${backend}_backend\.cm[iox]\b};
       push @kinds, "link" if $line =~ m{ -o bin/device_props\.exe\b};
-      while ($line =~ m{(/[^\s\x27"()]*/lib/$name(?:/[^\s\x27"()]*)?)(?=[\s\x27"()])}g) {
-        my $path = $1;
-        $seen{"$_ $path"} = 1 for $path =~ m{^$in(?:/|$)} ? grep({ $_ eq "compile" || $path =~ /\.cmxa$/ } @kinds) : ("outside");
+      while ($line =~ m{/lib/\Q$pkg\E(?![\w.-])}g) {
+        my ($before, $after) = (substr($line, 0, $-[0]), substr($line, $-[0]));
+        my $quoted = ($before =~ tr/\x27//) % 2;
+        my ($rest) = $quoted ? $after =~ /^([^\x27\n]*)/ : $after =~ /^([^\s\x27"()]*)/;
+        if ($before =~ m{(?:^|[\s\x27"=:,]|-[IL])\Q$prefix\E$}) {
+          $seen{"$_ $prefix$rest"} = 1 for grep { $_ eq "compile" || $rest =~ /\.cmxa$/ } @kinds;
+        } else {
+          my ($start) = $quoted ? $before =~ /([^\x27]*)$/ : $before =~ /([^\s\x27"()]*)$/;
+          $seen{"outside $start$rest"} = 1;
+        }
       }
     }
     print "$_\n" for sort keys %seen;
@@ -165,27 +182,35 @@ only_copies_differ() {
     END { exit !(files && files == diffs && !other) }' "$1"
 }
 
-# built TREE STEP TARGET...: build the targets through the tree's own runner. Its output goes to
-# $out/TREE-STEP.out, its status to $rc and its log, empty when it started no build, to $log.
+# built STEP TARGET...: build the targets in $tree, at $sha, through the tree's own runner. Its output
+# goes to $out/TREE-STEP.out, its status to $rc and its log, /dev/null when there is none, to $log.
 built() {
-  local tree=$1 name=$1-$2
-  shift 2
-  rc=0
-  (cd "$wt" && tools/test-run.sh run build "$@" --build-dir "$tmp/build-$tree" \
+  local name=$tree-$1 record
+  shift
+  rc=0 log=$out/$name.log
+  (cd "$wt" && tools/test-run.sh run build "$@" --root . --build-dir "$tmp/build-$tree" \
     --display verbose --cache=disabled -j "$jobs") >"$out/$name.out" 2>&1 </dev/null || rc=$?
-  log=$(sed -n 's/^log:  *//p' "$out/$name.out" | tail -n 1)
-  [ -f "$log" ] || log=/dev/null
+  record=$(sed -n 's/^log:  *//p' "$out/$name.out" | tail -n 1)
   records="$records
-- $name: exit $rc, \`$log\`"
+- $name: exit $rc, \`${record:-no record}\`"
+  if [ ! -f "$record" ]; then
+    log=/dev/null
+    fail "$name: no run on record ($out/$name.out)"
+    return
+  fi
+  perl -pe 's/\e\[[0-9;]*[A-Za-z]//g' "$record" >"$log" || die "cannot read $record"
+  record=${record%/*}
+  [ "$(cat "$record/head")" = "$sha" ] && [ -f "$record/dirty" ] && [ ! -s "$record/dirty" ] ||
+    fail "$name: $record does not record a clean tree at $sha"
 }
 
 records=
 tree_checks() { # TREE SHA
-  local tree=$1 rc log n kind paths how
-  echo "$me: $tree $2" >&2
-  scratch_worktree_checkout "$tree" "$2"
+  local tree=$1 sha=$2 rc log n kind paths how
+  echo "$me: $tree $sha" >&2
+  scratch_worktree_checkout "$tree" "$sha"
 
-  built "$tree" build @check ./bin/device_props.exe
+  built build @check ./bin/device_props.exe
   cell "$tree" build "exit $rc"
   [ "$rc" = 0 ] || fail "$tree: the build exits $rc ($out/$tree-build.out)"
   n=$(grep -cE '^(Alert deprecated|Error \(alert deprecated\))' "$log")
@@ -203,7 +228,7 @@ tree_checks() { # TREE SHA
     cell "$tree" compile "OUTSIDE THE PREFIX: $paths"
   fi
 
-  built "$tree" standin "@arrayjit/vendor_stubs/$pkg/runtest"
+  built standin "@arrayjit/vendor_stubs/$pkg/runtest"
   if [ "$log" = /dev/null ]; then how="exit $rc, not run"
   elif grep -q 'SKIPPED' "$log"; then how="skipped: $pkg not found"
   elif [ "$rc" = 0 ]; then how=agrees
@@ -234,7 +259,6 @@ tree_checks() { # TREE SHA
 
 probe_cap=$DEVICE_PROBE_CAP_DEFAULT
 [ "$(uname -s)" != Darwin ] || probe_cap=600
-scratch_worktree_open
 found=$(ocamlfind query "$pkg" 2>&1)
 [ "$found" = "$prefix/lib/$pkg" ] || fail "ocamlfind query $pkg names $found"
 tree_checks master "$master"
