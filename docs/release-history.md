@@ -4,7 +4,7 @@ What each release set out to do, what it delivered and how the schedule moved al
 
 Release outcomes distinguish delivered work from unfinished goals; they do not imply that every issue in a released milestone is closed. Dates are **end of period** targets. Through v1.0 they were pinned to conference deadlines; after that they are project-internal and aspirational.
 
-The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 → 1.1 → 1.1.1 → 1.1.2 → 1.1.3 → 1.2 → 1.2.1 (in beta)`.
+The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 → 1.1 → 1.1.1 → 1.1.2 → 1.1.3 → 1.2 → 1.2.1 → 1.3 (in preparation)`.
 
 ---
 
@@ -28,6 +28,7 @@ The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 
 | **1.1.3** | Oct 29, 2026 | **released** | **The training experience a newcomer meets**: resumable checkpoints, persistent state declared by its update, virtual nodes readable by recomputation, plot legends, lineage composition checks, and a 2.2–3.65× faster untuned cc `cifar_resnet` step |
 | **1.2** | Nov 15, 2026 | **released** | **Shape inference: reusable, checked tensor programs**: shape schemes with checkpoint rollback, row-solver correctness and 8–34× faster inference on deep stacks, shape-error reporting, reclamation of dropped graphs, and refusals of silently wrong gradients |
 | **1.2.1** | Nov 30, 2026 | **released** (Dec 4; beta Dec 2) | **Soundness and evidence**: silently wrong results fixed or refused across the shape solver, lowering, numerics and host writes; stated rounding points for narrow precision; GPU failures reported as errors; an exhaustive inliner oracle and a random shape-inference sweep; untuned Metal training 1.4× (GPT-2) to 6.5× (ResNet) faster |
+| **1.3** | open | in preparation | **Compiler architecture and consolidation**: silently wrong results fixed in gradients, accumulations and broadcasting; placement and host reads requested per compile; `arrayjit` separated from the context layer; the largest source files split into layered modules |
 
 ---
 
@@ -105,6 +106,10 @@ The audit landed the same day as [design/codebase-audit-2026-12.md](design/codeb
 ### December 4, 2026: v1.2.1 ships on git pins
 
 The final 1.2.1 was to wait for its satellite packages to reach the opam repository. On December 4 it shipped without them. Its `pin-depends` now name fixed revisions instead of branches: cudajit 0.9.0.1, hipjit 0.3.0.3, dataprep 0.1.0 (tagged that day) and a notty-community fork commit. ppx_minidebug and ocaml-metal come from opam. OCANNL itself is not submitted to opam at 1.2.1: **v1.3** is planned as the first release published there, and its satellites are to be on opam by then. The README's Usage section gives the `opam pin add` command that installs a release tag.
+
+### December 29, 2026: v1.3 does not wait for opam
+
+Publishing in the opam repository is no longer a condition for v1.3. This replaces the plan of December 4: v1.3 ships on exact git pins, as 1.2.1 did, and no later release is named as the first one on opam. To keep v1.3 to the architecture and consolidation work, two issues moved on. Typed configuration (#3180), split from the types issue (#2665), went to v1.3.1, and the standalone ArrayJIT arc (#1755) went to v1.3.3.
 
 ---
 
@@ -600,6 +605,252 @@ Simply/NanoDO study (#435), inference plugins/binaries (#97), Polars (#219), krn
 memory policy (#565).
 
 ---
+
+## v1.3 — in preparation
+**Theme: Compiler architecture and consolidation**
+
+The release is not out yet and its date is open. This section describes what is on `master` as of
+January 1, 2027, compared with 1.2.1. [CHANGES.md](../CHANGES.md) lists the changes one by one.
+
+### What you gain
+
+- **Fewer silently wrong results.** Each of these computed without an error in 1.2.1: the gradient
+  of `/.` with a broadcast numerator (#3119), `x =:- w` storing `w` (#3245), `tanh` in double
+  precision on the CPU (#3120), tensors whose specs have axes before the row variable
+  (lukstafi/ocannl-staging#2906), a value copied on Metal right after it was written (#3175), and
+  comparisons inlined into half-precision sums on CUDA (#2808).
+- **You say what you need from a compile, not from a tensor.** A list of requests, passed to the
+  compile, says which values to store and which to read from the host (#1000). Two compiles of one
+  graph can ask for different things, and neither changes the other.
+- **Per-example statistics broadcast the way they read.** `x - (x ++ "bt|h => b|h")` subtracts each
+  example's own sum, and `~` in a spec says where later broadcasting may add axes (#2983).
+- **A tuned schedule can be pinned.** With `autotune_pin_dir=<dir>`, a search stores its winner and
+  later processes replay it without timing anything (#2797).
+- **Clearer refusals.** An unsized parameter is named (#2680), about 20 settings refuse a malformed
+  value by name (#2626, #2648, #2957), and a bad einsum capture or stride is reported at its string
+  (#2714, #2756).
+- **A compiler that is easier to read and extend.** Placement decisions are values of one compile
+  (#1000), legality is judged on one path (#1463), `arrayjit` no longer contains the context layer
+  (#852), and the largest source files are split into layered modules (#2666).
+
+Nobody has measured v1.3 against 1.2.1 as a whole, so expect no general speed-up. Changes that were
+measured one at a time are under *Measured* below.
+
+### Upgrading from 1.2.1
+
+Read the first table even if your program compiles: these changes give no error, and the table lists
+only the cases we know of. Each row of it, and each message quoted below, was checked by running the
+same program on 1.2.1 and on `master`, on the `cc` backend.
+
+**1. Programs that still compile and give different numbers**
+
+| You wrote | 1.2.1 | 1.3 | To keep the 1.2.1 result |
+|---|---|---|---|
+| A tensor with fewer batch axes, broadcast into more: `x - (x ++ "bt\|h => b\|h")` | its batch axes match the last ones | they match the first ones | `"bt\|h => ~b\|h"` |
+| A statistic over the first batch axis: `x - (x ++ "bt\|h => t\|h")` | subtracted at its own position `t`, as meant | subtracted along the other axis | `"bt\|h => ~t\|h"` |
+| A causal mask or position table: `NTDSL.init ~b:[ seq ] ...` | varies with the last batch axis | varies with the first | `` NTDSL.init ~batch_alignment:`Suffix ~b:[ seq ] ... `` |
+| `x =:+ x * y ~logic:"."`, or another initializing accumulation that reads its target, on axes of fixed size with one value per cell | the product of the old contents | the target is cleared first, so `x` reads as 0 (as 1 for `=:*`, as minus infinity for `=:@^`) | `x =: x * y ~logic:"."` |
+| `x =:- w`, and `=:/`, `=:**`, `=:\|\|`, `=:&&`, with each cell written once | `w` | `-w`; `1 / w`; 1; 0 or 1 | `x =: w` |
+| Two `_` in an einsum spec: `"i _ => _ i"` | one axis, so a transpose | two axes: a sum over the first | a letter: `"ij => ji"` |
+| `NTDSL.O.(x **. 2.0)` inside `%op`, or `NTDSL.O.( ... )` around a result in `[%%extend_dsls]` | the gradient goes through | no gradient | drop the `NTDSL.O` |
+| `TDSL.O.( ... )` around a result in `[%%extend_dsls]`, used through the extended `NTDSL` | no gradient | the gradient goes through | drop the `TDSL.O` |
+| An operator such as `**.`, bound inside your own `%op` definition | the DSL's operator was called | yours is called | rename or remove your binding |
+
+The first three rows matter most. Where the two batch sizes differ, the program is refused with a
+shape error. Where they are equal, for example a batch of 8 sequences of length 8, it runs and reads
+other cells.
+
+- The position encodings of `Nn_blocks` are already adjusted. A causal mask that you build and pass to
+  its attention or decoder blocks is not: add `` ~batch_alignment:`Suffix `` to it.
+- For a literal, or any tensor you already have, write `m ++ "b|h => ~b|h"`.
+- A spec that names the batch axis sets the alignment again, so `"t|h => t|h"` undoes a
+  `` `Suffix ``. Put the `~` in that spec too.
+
+For the notation, see [Syntax of the generalized einsum notation](syntax_extensions.md#syntax-of-the-generalized-einsum-notation).
+
+Rewrite `x =:+ x * y` to `=:` only where 1.2.1 gave you the product. On an axis with a symbolic size, or
+where several values are added into one cell, 1.2.1 cleared `x` first as well, so nothing changes there.
+
+Results also change where 1.2.1 was wrong (the list under *What you gain*). If your model divides
+`1.0` or another broadcast value by a parameter or by something computed from one, its gradients
+were wrong, and it is worth training it again. One side effect: for a quotient with an explicit
+`~spec` in single precision, the gradient now overflows to infinity when the denominator is below about
+2^-64 (5e-20) in magnitude. Plain `/.` is not affected.
+
+`Parallel.data_parallel` without `~backend_name` used the CPU when no `backend` was set. It now takes
+the first of Metal, CUDA, HIP and CPU that is present (#2801). To stay on the CPU, run with
+`OCANNL_BACKEND=cc` or name `cc` as the backend in `ocannl_config`.
+
+**2. Programs that stop with a new error when they run**
+
+*Reading a computed value.* `Context.get_values`, `to_host`, `Persistence.save` and the like refuse an
+intermediate value unless the compile that produces it asked for it:
+
+```
+Context.to_host: node h was not requested as observable in its producing compile. Pass ~requests:[ (tn, Observe) ] to that compile, or copy from an authorized source.
+```
+
+You need no request for parameters, literals, host data and values you uploaded. The `Train` helpers add
+the request for you for the loss and the parameter gradients (`Train.grad_update`), for the tensor given
+to `Train.forward` or `forward_once`, and for the final results of a `Train.to_routine`, meaning those
+that nothing later in the routine reads. For the rest, also when you write the computation yourself and
+call `Context.compile`, pass one:
+
+```ocaml
+open Base
+open Ocannl
+open Nn_blocks.DSL_modules
+
+let () =
+  let x = TDSL.init ~l:"x" ~prec:Ir.Ops.single ~o:[ 2 ] ~f:(fun i -> Float.of_int (i.(0) + 1)) () in
+  let%op h = x *. x in
+  let%op loss = h ++ "i => 0" in
+  let ctx = Train.forward_once ~requests:[ (h.value, Observe) ] (Context.auto ()) loss in
+  Array.iter (Context.get_values ctx h.value) ~f:(Stdio.printf "%g\n")
+```
+
+`Context.compile`, `Train.to_routine` and `Train.run_once` take the same argument.
+`Ir.Assignments.with_requests` attaches requests to a computation that someone else compiles.
+Printing does not raise; it shows `<not-observed>`. If you wrote an optimizer by hand and save its
+moments with `Checkpoint.save`, ask for `Observe` on each moment; the SGD and Adam examples of the
+[migration guide](migration_guide.md) show how.
+
+*An optimizer step beside an initializing accumulation.* If one routine both steps a tensor and
+rebuilds it with `=:+` or a similar operator, the compile may now be refused. The message begins:
+
+```
+Context.compile (step): this computation writes nodes meaning the write to last (an optimizer step, gh-ocannl-2027) and also re-establishes them without reading them, so each run undoes the step: p.
+```
+
+Write `p =: p * y ~logic:"."` in place of `p =:+ p * y ~logic:"."`. **Do not just move the accumulation
+behind the gradient computation.** With some losses that is refused too. With others, such as
+`p *. p`, it is accepted, the step is lost, and `p` is 0 after every run. The rewrites for slices are
+in [#3244](https://github.com/ahrefs/ocannl/issues/3244#issuecomment-8249348029).
+
+*Other refusals:*
+
+- An output dimension that disagrees with the array given to `TDSL.wrap` (#2633), and an unpadded
+  window whose kernel size is zero or less (#2914).
+- An attention mask that has a batch axis its input lacks (#2983). Give the input that axis.
+- A malformed setting: `OCANNL: invalid setting ocannl_<key>="<value>": expected <kind>`. Zero for
+  `cc_grid_private_bytes_cap`, which 1.2.1 read as the default, is refused too; remove the line.
+
+**3. Programs that no longer compile**
+
+Start with the `dune` file. The three libraries `arrayjit.context`, `arrayjit.autotune` and
+`arrayjit.memory_budget` are now one. Name it once, even if you used several of them:
+
+```
+(executable
+ (name train)
+ (libraries neural_nets_lib neural_nets_lib.context base stdio)
+ (preprocess
+  (pps neural_nets_lib.ppx_ocannl)))
+```
+
+`Assignments` moved with them. In a file that opens `DSL_modules`, `Ir.Assignments` still works. In
+other files write `Assignments`.
+
+Then the common changes in code:
+
+| 1.2.1 | 1.3 |
+|---|---|
+| `Train.set_materialized t.value` | `~requests:[ (t.value, Materialize) ]` on the compile; add `(t.value, Observe)` to read it from the host |
+| `Train.set_virtual t.value` | `~requests:[ (t.value, Require_virtual) ]`; add `(t.value, Observe)` to read it from the host |
+| `Train.every_non_literal_materialized t` | `~requests:(Train.materialize_non_literals t)`; add `Observe` for each value you read |
+| `Train.CDSL.single`, `double`, `half` | `Ir.Ops.single`, `double`, `half` |
+| `Train.CDSL.virtualize_settings.f <- v` | `(Train.CDSL.virtualize_settings ()).f <- v` |
+| `Tensor.debug_name t` used as a string | print it with `%a` and `Ir.Tnode.Debug_name.pp` |
+| `Lazy.force tn.dims` used as an array | `Ir.Tnode.dims_array tn` |
+| A hand-written initializer or other `Tensor.op_fun` | accept `?node_label` right after `?label`, and pass it on |
+| `Tensor.print ~force:...` | drop the argument; it did nothing |
+| `~fetch_op:(Ir.Assignments.Constant v)` in `NTDSL.term` and the like | `~fetch_op:(Constant v)` |
+| A local function named like a DSL one (`relu`, `add`) that heads the result of a `%op` function | accept `?node_label` too |
+| `["A"]` or `["in"]` as an einsum capture | a lowercase name that is not an OCaml keyword |
+
+A file that opened `Base` only to make `%op` compile now gets an unused-open warning. Delete the
+open.
+
+If you use the compiler directly (`Ir.Low_level`, `Ir.Schedule`, `Autotune`, `Row`, `Shape`), expect
+more: index vectors, node records and placements are immutable, and schedule builders return a
+`Result.t`. *Changed* and *Retired API* in [CHANGES.md](../CHANGES.md) give the new names. Backends
+outside the repository need the same care.
+
+**4. Installation, caches and settings**
+
+- Run `opam update` first. With a package list older than December, the installation ends with
+  "Missing dependency: `ppx_minidebug >= 3.2.0`, no matching version".
+- v1.3 is installed from git, as 1.2.1 was, and brings its own pins. On CUDA and HIP the pinned
+  `cudajit` and `hipjit` are required: the backends call a function that no tagged version has yet.
+- The first tuned run searches again, because 1.2.1's caches are not reused.
+- `build_files/` and `log_files/` are emptied at the first write, not at start-up (#2570). A script
+  that relied on the start of a program to empty them must do it itself.
+- Remove `enable_device_only` and `gpu_default_seed_narrow_storage` from `ocannl_config`. They had no
+  effect, and now print a warning.
+
+### The rest
+
+- [x] The pipeline question (#1000): a placement is an open value during a compile and a sealed one
+  afterwards, and reading it no longer decides it. Each context keeps its own decisions, so an older
+  context can be used again without copying anything.
+- [x] Legality (#1463): refusals are typed values, and a kernel is rendered only after one check has
+  judged it. The older analysis remains as an optional cross-check (`legality_crosscheck`).
+- [x] The re-layering (#852): `Assignments`, `Context` and the tuner's driver live above `arrayjit`.
+- [x] The consolidation arc (#2666): every row of the December audit's plan is done or struck. CUDA
+  and HIP now share their driver layer: memory slabs, graph capture, launches and transfers.
+- [x] The names a definition binds itself are the ones `%op` and `%%extend_dsls` call, where they
+  silently called the DSL's (#3200, #3212, #3226).
+- [x] The tuner checks that the kernel it ships is the one it timed (#3096), and its timings on
+  discrete AMD GPUs use the queue alignment they were meant to have (#3095).
+- [x] Errors and interrupts: Ctrl-C and out-of-memory end a search (#2793), and memory that a GPU
+  driver refused to free is freed later (#2792).
+
+627 issues were completed between the 1.2.1 tag and January 1, 124 of them in the v1.3 milestone.
+
+### Measured
+
+No benchmark report was made for v1.3, and no figure compares it with 1.2.1 as a whole. The README's
+comparison with PyTorch and tinygrad is still the one made at the 1.2 tag. Each figure below compares
+one change with its absence, without tuning: the code just before it, or the setting turned off.
+
+| What was timed | Machine | Before | After | Applies when |
+|---|---|---|---|---|
+| One `gpt2_mini` inference step, batch 8x128, f16 (#1663) | RTX 5070 Ti Laptop (CUDA) | 4.20 ms | 2.25 ms | `model_default_schedule` and `model_default_tensorize` are on |
+| The same, one training step | the same | 8.24 ms | 8.22 ms | the same |
+| One kernel: an attention `q`/`k`/`v` projection with its bias and activation (#3209) | RTX 5070 Ti Laptop (CUDA) | 1 | 0.64 to 0.74, at three of five sizes | `performance` or `approximate` profile |
+| The same kernel | RX 7700S (HIP) | 1 | 0.39 to 0.70, at four of five sizes | the same |
+| One kernel: an fp8 matrix multiply, 8192x32x4096 (#2543) | RTX 5070 Ti Laptop (CUDA) | 1 | 0.36 | `model_default_tensorize` is on |
+
+The first row removes a slowdown rather than adding speed: with `model_default_tensorize` off, that step
+already took 2.25 ms. For the attention kernel, the sizes not counted keep the schedule they had. On a Radeon 8060S the
+choice changes at one of the five sizes, and its speed was not measured.
+
+Winograd convolution (on under `approximate`) now needs about as much memory as direct convolution.
+One untuned `cifar_resnet` training step at batch 64 takes 0.85 of the direct form's time on the RTX
+5070 Ti Laptop and 0.84 on the RX 7700S. It takes the same time on an AVX2 CPU, and 4% more on the
+GPU of an M4 Max (#1548, #3211).
+
+### Known limits
+
+- An initializing accumulation clears its target first, but this does not protect an operand that is
+  itself computed from the target and inlined: `let%op prod = w *. x`, then
+  `x =:+ id prod ~logic:"ji => i"`, gives zeros, and nothing reports it. Store the operand:
+  `~requests:[ (prod.value, Materialize) ]` on the compile gives the sums (#3264).
+- As in 1.2.1, assigning a permutation of a tensor to itself gives a partly overwritten result:
+  `m =: id m ~logic:"ij => ji"` is not a transpose of a square `m`. Assign to another tensor (#3246).
+- On a GPU, an untuned training step of a convolutional network at batch 1 computes some gradients on
+  one thread. On the RTX 5070 Ti Laptop that step took three times as long as one at batch 64. Tuning
+  avoids it (#3278).
+- On HIP, a Ctrl-C that arrives while freed memory is being reclaimed can be lost. Press it again
+  (#3302).
+
+### What did not land
+
+- **Publication on opam.** v1.3 does not wait for it (see December 29 above).
+- **Typed configuration** (#3180) moved to v1.3.1, and **the standalone `arrayjit` package** (#1755)
+  to v1.3.3.
+- **The repository scans** that types were to replace (#2665) are not all gone.
+- Several shape-solver fixes are pinned only on hand-built constraints, not on programs.
 
 ## v1.2.1 — November 30, 2026 (released December 4; beta December 2)
 **Theme: Soundness and evidence**

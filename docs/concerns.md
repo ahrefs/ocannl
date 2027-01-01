@@ -71,12 +71,14 @@ non-finite literals at integer precision. Reference: [precision_inference.md](pr
 
 The pipeline is a fixed phase sequence, and a fact found late cannot feed an earlier opportunity.
 What makes the order rigid is the placement lattice, not the pass list; the loop that exists is one
-level up, in placement tuning. Splitting off arrayjit as a standalone loop-nest compiler is decided
-and not yet started. Reference: [compilation_manifesto.md](compilation_manifesto.md).
+level up, in placement tuning. Placement decisions are open values within one compile and sealed
+after it, so reading one does not decide it. The context layer is no longer part of arrayjit; what
+remains of the split is arrayjit as a standalone loop-nest compiler with a driver of its own.
+Reference: [compilation_manifesto.md](compilation_manifesto.md).
 
 - Phase order vs feedback: the placement lattice and sealing
 - Layering: arrayjit below the cut, the Context tier above it
-- One legality model in place of three checkers
+- One legality path: what the older cross-check still covers, and settings that change after a check
 
 ### Lowering and virtualization soundness
 
