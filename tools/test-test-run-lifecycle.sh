@@ -92,7 +92,9 @@ shared_through synthetic_trace
 # Direct children remain unreaped until checked; other processes are signalled
 # only under their recorded start token. Every fixture wait has a deadline. A
 # run held by `hold` has no cap (--cap 0): it ends by release, signal or lease,
-# never before a slow box has checked it (gh-ocannl-3288).
+# never before a slow box has checked it (gh-ocannl-3288). A limit that only
+# bounds a failure is 30 s or more, as await_fixture_ready's; a shorter one says why
+# (gh-ocannl-3295).
 # ---------------------------------------------------------------------------
 life_root=$TMP/lifecycle-repo
 life_runs=$TMP/lifecycle-runs
@@ -175,12 +177,12 @@ life_check() { # expected status, output pattern, label
 life_dead() { ! kill -0 "$1" 2>/dev/null || [ "$(pstate "$1")" = Z ]; }
 life_await_dead() {
   local i
-  for ((i=0; i<300; i++)); do life_dead "$1" && return 0; sleep .05; done
+  for ((i=0; i<600; i++)); do life_dead "$1" && return 0; sleep .05; done
   return 1
 }
 life_await_idle() { # the lock is free, asked of the lock itself
   local i
-  for ((i=0; i<300; i++)); do [ "$(life lock-status)" = idle ] && return 0; sleep .05; done
+  for ((i=0; i<600; i++)); do [ "$(life lock-status)" = idle ] && return 0; sleep .05; done
   return 1
 }
 life_wait_child() {
@@ -267,7 +269,7 @@ else
   report 1 'lifecycle: competing launch names the active run and creates no run directory' "$(cat "$TMP/lifecycle.err")"
 fi
 touch "$life_prefix.release"
-life_capture wait last --timeout 15
+life_capture wait last --timeout 30
 life_check 0 'verdict: pass' 'wait observes detached completion'
 if [ "$(tail -n 1 "$life_run/log")" = 'exit: 0' ] && [ "$(cat "$life_run/exit")" = 0 ]; then
   report 0 'lifecycle: completion publishes both verdict and final log sentinel'
@@ -276,7 +278,7 @@ life_no_survivors 'normal completion'
 life_start || return 1
 life_capture stop last
 life_check 0 '^sent TERM; confirm' 'stop signals a live supervisor'
-life_capture wait last --timeout 15
+life_capture wait last --timeout 30
 life_check 143 'verdict: CANCELLED' 'stop records cancellation'
 life_capture stop last
 life_check 0 '^already finished:' 'stop on a completed run is idempotent'
@@ -454,7 +456,7 @@ case \${1:-} in
       # before delivering the same in-probe TERM in both variants.
       supervisor=\$("$life_real_cat" "\$1")
       kill -STOP "\$supervisor" || exit 1
-      for ((attempt=0; attempt<300; attempt++)); do
+      for ((attempt=0; attempt<600; attempt++)); do
         case \$(pstate "\$supervisor") in T|t) break ;; esac
         sleep .05
       done
@@ -529,7 +531,7 @@ EOF
   # life_wait_child's deadline shows that the child was not waited out.
   OCANNL_TOOL_TEST_RUNS=$life_runs LIFECYCLE_PREFIX=$life_prefix \
     LIFECYCLE_TOKEN_HELPER=$TMP/ps_token.sh PATH=$life_bin:$PATH \
-    "$life_root/tools/test-run.sh" run --cap 15 background \
+    "$life_root/tools/test-run.sh" run --cap 30 background \
     >"$TMP/lifecycle.out" 2>"$TMP/lifecycle.err" &
   life_pid=$!
   life_wait_child
@@ -833,7 +835,7 @@ EOF
         if proc_identity_matches "$TMP/123-wrapper-pid" "$TMP/123-wrapper-token"; then
           kill "-$signal" "$wrapper"
         else report 1 "query cancellation: $signal wrapper identity"; fi
-        harness_wait_child "$query_pid" life_dead "query cancellation: $signal launcher returns" 200
+        harness_wait_child "$query_pid" life_dead "query cancellation: $signal launcher returns" 600
         cancel_rc=$harness_child_rc
         if [ "$cancel_rc" = "$expected" ] && life_await_dead "$holder"; then
           report 0 "query cancellation: $signal relayed and query reaped (exit $expected)"
@@ -1292,7 +1294,7 @@ harness_leg_run '131: a launch waits for a live query and refuses a run #lifecyc
 # A fixture-only parent waits for the keeper, so even a non-reaping PID 1 cannot
 # leave its token behind as a zombie. The production fork/lifetime is unchanged.
 leg_124() {
-  local mode launcher result keeper keeper_token= attempt
+  local mode launcher result keeper keeper_token= attempt reap_polls
   cp "$life_root/tools/test-run.sh" "$TMP/124-before"
   cp "$life_bin/dune" "$TMP/124-dune-before"
   if ! perl -0777 -e '
@@ -1341,7 +1343,7 @@ leg_124() {
     my $helper = q~sub retire_keeper {
         return unless -e "$ENV{LIFECYCLE_PREFIX}.probe-release";
         open my $r, ">", "$ENV{LIFECYCLE_PREFIX}.retire-release" or die $!; close $r;
-        my $end = Time::HiRes::time() + 10;
+        my $end = Time::HiRes::time() + 30;
         while (census_same($k, $kt)) {
           die "keeper did not retire" if Time::HiRes::time() >= $end;
           select undef, undef, undef, .01;
@@ -1424,7 +1426,8 @@ EOF
     # A keeper that a busy box keeps from its unlock (gh-ocannl-3287).
     [ "$mode" != launch ] || sleep 1
     life_release "$life_prefix.probe-release"
-    harness_wait_child "$launcher" life_dead "keeper probe: $mode returns" 600
+    # Longer than the 30 s a recovery gives its keeper to retire, so that its own message is reported.
+    harness_wait_child "$launcher" life_dead "keeper probe: $mode returns" 1200
     result=$harness_child_rc
     if [ "$mode" = launch ]; then
       if [ "$result" = 0 ] && grep -q 'verdict: pass' "$TMP/124-result.out"; then
@@ -1444,11 +1447,14 @@ EOF
     # A dead keeper can retain its identity. Check it while the ancestor is
     # still waiting for this harness, so cleanup cannot supply the reaping.
     if [ -n "$keeper_token" ]; then
-      for ((attempt=0; attempt<100; attempt++)); do
+      # Leg 124a's control leaves the launch keeper unreaped, so it always waits this out: 5 s there.
+      reap_polls=600
+      [ "${LIFECYCLE_SKIP_LAUNCH_KEEPER_REAP:-0}" = 0 ] || reap_polls=100
+      for ((attempt=0; attempt<reap_polls; attempt++)); do
         [ "$(ps_token "$keeper")" = "$keeper_token" ] || break
         sleep .05
       done
-      if [ "$attempt" = 100 ]; then
+      if [ "$attempt" = "$reap_polls" ]; then
         report 1 "keeper probe: $mode keeper is reaped before ancestor cleanup" \
           "keeper $keeper still has its original start token"
       fi
