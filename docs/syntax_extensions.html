@@ -754,9 +754,11 @@ the result and in operands. This holds for <code>%op</code> and for
 is made as written, like a call of a function with any other name
 (gh-ocannl-3223). In
 <code>let ( **. ) b _ = relu b in neg (a **. 2.0)</code> the operand is
-<code>relu a</code>. A literal argument is therefore a tensor, as
-everywhere in <code>%op</code>: if your <code>**.</code> takes an OCaml
-float, write <code>a **. [%oc 2.0]</code>.</p></li>
+<code>relu a</code>. So is your <code>!.</code> or <code>!..</code> at
+the end of a pipeline, <code>x |&gt; ( !. )</code> (gh-ocannl-3197). A
+literal argument is therefore a tensor, as everywhere in
+<code>%op</code>: if your <code>**.</code> takes an OCaml float, write
+<code>a **. [%oc 2.0]</code>.</p></li>
 <li><p>Any other operator, and any function named like a primitive
 operation (<code>+</code>, <code>!%</code>, <code>add</code>,
 <code>relu</code>): the call goes to your function too, but outside a
@@ -2508,7 +2510,19 @@ block for <code>eye</code>, <code>triu</code>, and similar masks. Note
 not per-axis indices.</li>
 <li><strong>Only numeric literals auto-lift to tensors in
 <code>%op</code>.</strong> A <code>let</code>-bound float needs explicit
-embedding: <code>r *. !.step</code>, not <code>r *. step</code>.</li>
+embedding: <code>r *. !.step</code>, not <code>r *. step</code>. The
+embeddings are <code>!.</code> (a float), <code>!..</code> (an
+<code>int</code>) and <code>!%</code> (an <code>int64</code>, as raw
+bits). Their operand is OCaml code, so <code>!..Int.(n + n)</code> adds
+integers. A pipeline and the operator qualified by the <code>O</code> of
+<code>TDSL</code> or <code>NTDSL</code> mean the same:
+<code>Int.(n + n) |&gt; ( !.. )</code>,
+<code>TDSL.O.( !.. ) Int.(n + n)</code> (gh-ocannl-3197). With a type
+constraint on the operator the operand is translated as a tensor
+expression: escape its arithmetic with <code>[%oc ...]</code>. The
+result of an <a href="#implementation-strategy-for-the-initialization-syntax">inline
+initializer</a> takes the prefix form only,
+<code>{ w = !.step }</code>.</li>
 <li><strong>An operation result’s shape closes down to its arguments’;
 <code>stretch</code> opts into use-site resolution</strong>
 (gh-ocannl-544). A use site can broadcast an operation result in, but
@@ -2768,8 +2782,9 @@ too: the lifted declaration would silently read the parameter.</li>
 – a stride or dilation in a literal einsum spec
 (<code>&quot;stride*o+k&quot;</code>) of an operator or of a named form
 (<code>einsum &quot;stride*o&lt;+k; k =&gt; o&quot; x w</code>, gh-ocannl-2060),
-the operand of <code>!.</code> or <code>!..</code>, the exponent of
-<code>**.</code>, the argument of <code>Float.of_int</code>,
+the operand of a <a href="#einsum-gotchas-and-idioms">number
+embedding</a> <code>!.</code>, <code>!..</code> or <code>!%</code>, the
+exponent of <code>**.</code>, the argument of <code>Float.of_int</code>,
 <code>float_of_int</code> or <code>Int.to_float</code> (spelled so): an
 unlabelled parameter is taken for a tensor, both as a label source and
 as an argument of the function’s <a href="#automatic-shape-schemes">shape scheme</a>. Label it
