@@ -598,45 +598,73 @@ STUB
   fi
 fi
 
-if harness_leg 'targets-out first-tier verdict'; then
-  # One ask gives what the two did (gh-ocannl-3300): --targets-out's file and its
-  # `first-tier verdict=` line are --referenced-only's list and trailer, beside
-  # the cross-cutting default list and its own, for a narrow first tier and a wide one.
-  # An incomplete list, which writes no file, has no such line.
-  vt_label='one --targets-out ask gives the lists and verdicts of a default and a --referenced-only ask'
-  vt_detail= vt_file=$TMP/vt-first.targets
-  for vt_case in "ok|lib/core.ml lib/leaf.ml lib/stubbed.ml lib/myppx.ml" "cross-cutting|dune-project"; do
-    IFS='|' read -r vt_want vt_args <<<"$vt_case"
-    # shellcheck disable=SC2086 # the case's operands, split on purpose
-    affected --for-prepush --referenced-only --files $vt_args
+if harness_leg 'first tier and default list in one ask'; then
+  # One --for-prepush ask gives what the two did (gh-ocannl-3300): the leading
+  # aliases its `first-tier` line counts, and the verdict there, are
+  # --referenced-only's list and trailer, for a cross-cutting default list with
+  # a narrow first tier and with a wide one. An incomplete list has no such line.
+  ft_label='one --for-prepush ask gives the lists and verdicts of a default and a --referenced-only ask'
+  ft_detail= ft_narrow=(lib/core.ml lib/leaf.ml lib/stubbed.ml lib/myppx.ml)
+  for ft_want in ok cross-cutting; do
+    ft_files=("${ft_narrow[@]}")
+    [ "$ft_want" = ok ] || ft_files=(dune-project)
+    affected --referenced-only --files "${ft_files[@]}"
     trailer
-    cp "$out" "$TMP/vt-tier"; vt_tier=$verdict/$rc
-    # shellcheck disable=SC2086
-    affected --for-prepush --files $vt_args
+    cp "$out" "$TMP/ft-tier"; ft_tier=$verdict/$rc
+    affected --files "${ft_files[@]}"
     trailer
-    cp "$out" "$TMP/vt-list"; vt_list=$verdict/$rc
-    # shellcheck disable=SC2086
-    affected --for-prepush --targets-out "$vt_file" --files $vt_args
+    cp "$out" "$TMP/ft-list"; ft_list=$verdict/$rc
+    affected --for-prepush --files "${ft_files[@]}"
     trailer
-    vt_first=$(sed -n 's/^affected: first-tier verdict=//p' "$err")
-    sed '/^#/d' "$vt_file" >"$TMP/vt-file-tier"
-    { [ "$vt_list" = cross-cutting/0 ] && [ "$vt_list" = "$verdict/$rc" ] && [ "$vt_tier" = "$vt_first/0" ] && [ "$vt_first" = "$vt_want" ] &&
-      [ -s "$TMP/vt-tier" ] && cmp -s "$TMP/vt-list" "$out" && cmp -s "$TMP/vt-tier" "$TMP/vt-file-tier"; } ||
-      vt_detail="$vt_args: two asks gave $vt_list and $vt_tier, one gave $verdict/$rc and '$vt_first' (want $vt_want); tier: $(diff "$TMP/vt-tier" "$TMP/vt-file-tier" | tr '\n' ' '); $(tail -n 5 "$err" | tr '\n' '|')"
+    ft_line=$(grep '^affected: first-tier ' "$err")
+    { [ "$ft_list" = cross-cutting/0 ] && [ "$ft_list" = "$verdict/$rc" ] && [ "$ft_tier" = "$ft_want/0" ] &&
+      [ "$ft_line" = "affected: first-tier count=$(wc -l <"$TMP/ft-tier" | tr -d ' ') verdict=$ft_want" ] &&
+      [ -s "$TMP/ft-tier" ] && cmp -s "$TMP/ft-list" "$out" &&
+      head -n "$(wc -l <"$TMP/ft-tier")" "$out" | cmp -s - "$TMP/ft-tier"; } ||
+      ft_detail="${ft_files[*]}: two asks gave $ft_list and $ft_tier, one gave $verdict/$rc and '$ft_line' (want $ft_want); $(tail -n 5 "$err" | tr '\n' '|')"
   done
-  rm -f "$vt_file"
-  affected --for-prepush --targets-out "$vt_file" --files nowhere/ghost.ml
-  { [ "$rc" = 3 ] && ! grep -q 'first-tier verdict=' "$err"; } ||
-    vt_detail="incomplete: exit $rc; $(tail -n 5 "$err" | tr '\n' '|')"
-  if [ -z "$vt_detail" ]; then report 0 "$vt_label"; else report 1 "$vt_label" "$vt_detail"; fi
-  vt_label='negative control: a first tier judged by the whole list reads cross-cutting'
-  if run_affected_mutant "$vt_label" \
-      'verdict($n_first, $n_first, $n_all, scalar @unmapped)' 'verdict($n_first, $n_verdict_listed, $n_all, scalar @unmapped)' \
-      --for-prepush --targets-out "$vt_file" --files lib/core.ml lib/leaf.ml lib/stubbed.ml lib/myppx.ml; then
-    if alias_reader_completed && [ "$rc" = 0 ] && grep -qxF 'affected: first-tier verdict=cross-cutting' "$err"; then report_mutant 0 "$vt_label"
-    else report_mutant 1 "$vt_label" "mutant exit $rc; $(tail -n 5 "$err" | tr '\n' '|')"; fi
+  affected --for-prepush --files nowhere/ghost.ml
+  trailer
+  { [ "$rc/$verdict" = 3/incomplete ] && grep -qF 'affected: UNMAPPED: nowhere/ghost.ml' "$err" &&
+    ! grep -q '^affected: first-tier ' "$err"; } ||
+    ft_detail="incomplete: exit $rc, trailer $verdict; $(tail -n 5 "$err" | tr '\n' '|')"
+  if [ -z "$ft_detail" ]; then report 0 "$ft_label"; else report 1 "$ft_label" "$ft_detail"; fi
+  ft_label='negative control: a first tier judged by the whole list reads cross-cutting'
+  if run_affected_mutant "$ft_label" \
+      'verdict($n_first, $n_first, $n_all, 0)' 'verdict($n_first, $n_verdict_listed, $n_all, 0)' \
+      --for-prepush --files "${ft_narrow[@]}"; then
+    if alias_reader_completed && [ "$rc" = 0 ] && grep -q '^affected: first-tier count=[0-9]* verdict=cross-cutting$' "$err"; then report_mutant 0 "$ft_label"
+    else report_mutant 1 "$ft_label" "mutant exit $rc; $(tail -n 5 "$err" | tr '\n' '|')"; fi
   fi
-  rm -f "$vt_file"
+  # prepush leaves off a slow- alias whose directory a targets file cannot
+  # spell, and a change reaching it still gets its list: a narrow default list,
+  # a narrow first tier and a wide one.
+  ft_label='prepush plans a change reaching an alias no targets file can name, in every form of list'
+  ft_detail=
+  # The stub prepush asks for harnesses is no part of the change.
+  printf 'exit 0\n' >"$repo/tools/test-harnesses.sh" && git_q add -A && git_q commit -qm harnesses &&
+    mkdir -p "$repo/tests,extra" || exit 2
+  cat >"$repo/tests,extra/dune" <<'DUNE'
+(rule
+ ; ocannl-backend: cc -- CPU rule in a comma-named directory
+ (alias slow-comma)
+ (action (progn)))
+DUNE
+  git_q add -A || exit 2
+  for ft_case in 'ok||0' 'cross-cutting|ok|0' 'cross-cutting|cross-cutting|2'; do
+    IFS='|' read -r ft_list ft_tier ft_rc <<<"$ft_case"
+    case $ft_list/$ft_tier in
+      cross-cutting/ok) for ft_file in "${ft_narrow[@]}"; do printf 'let ft_added = 1\n' >>"$repo/$ft_file"; done ;;
+      cross-cutting/cross-cutting) printf '; changed\n' >>"$repo/dune-project" ;;
+    esac
+    rc=0
+    (cd "$repo" && tools/test-run.sh prepush --since HEAD --list --or-first-tier) >"$out" 2>"$err" || rc=$?
+    { [ "$rc" = "$ft_rc" ] && grep -qxF "affected: verdict=$ft_list" "$err" &&
+      [ "$(sed -n 's/^test-run: prepush: first-tier verdict=//p' "$err")" = "$ft_tier" ] &&
+      grep -qxF 'test-run: prepush: slow: @tests,extra/slow-comma' "$err" && ! grep -qF slow-comma "$out"; } ||
+      { ft_detail="$ft_case: exit $rc; $(tail -n 12 "$err" | tr '\n' '|')"; break; }
+  done
+  if [ -z "$ft_detail" ]; then report 0 "$ft_label"; else report 1 "$ft_label" "$ft_detail"; fi
 fi
 
 # From here on the reader has its probe: small projects of their own.

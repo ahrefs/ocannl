@@ -52,11 +52,6 @@
 # is created, an existing file is left untouched, stderr notes the refusal, and
 # stdout and the `affected: verdict=...` trailer exit 3 as usual. Incompatible
 # with `--harnesses` and `--harness-census` (exit 2).
-# When FILE is written, one stderr line `affected: first-tier verdict=V` gives
-# the first tier's own verdict, what `--referenced-only` would end with: `ok`, or
-# `cross-cutting` when that tier alone spans over half the per-test aliases
-# (gh-ocannl-3300). Like the trailer it describes the unfiltered reach. It is no
-# `affected: verdict=` line, so the trailer stays the only one.
 # `--regular-only` (gh-ocannl-3126) requires `--targets-out`. It writes only
 # selected direct `runtest-` aliases, using the family of each alias's final
 # component after GPU selection. The header counts omitted direct `slow-` and
@@ -790,7 +785,10 @@
 # the per-test aliases, or the printed list does though its first tier does not
 # (gh-ocannl-1996: a library module most tests only link; see Comment-only scope
 # above for the exception). `--referenced-only` prints and judges the first tier
-# alone. CROSS-CUTTING opens
+# alone. The internal `--for-prepush` adds one line before the trailer, unless the
+# list is incomplete (gh-ocannl-3300): `affected: first-tier count=N verdict=V`, the
+# first N aliases on stdout being the first tier, and V (`ok` or `cross-cutting`)
+# what `--referenced-only` would say of it. CROSS-CUTTING opens
 # stderr. Alias queries buffer their other diagnostics until exit, so the
 # banner also precedes the alias list when stdout and stderr are combined.
 # Its reason lists up to three changed paths with the widest observed
@@ -8375,7 +8373,6 @@ if (length $targets_out) {
     print STDERR "affected: --targets-out: list is INCOMPLETE (see UNMAPPED above); not writing $targets_out\n";
   } else {
     printf STDERR "affected: --targets-out: wrote %d direct alias(es) to %s\n", scalar(@targets_selected), $targets_out;
-    printf STDERR "affected: first-tier verdict=%s\n", join(",", verdict($n_first, $n_first, $n_all, scalar @unmapped)) || "ok";
     for my $op (@targets_omitted) {
       my ($family) = $op =~ m{(?:^\@|/)(slow-|train-)[^/]+\z};
       print STDERR "affected: --regular-only: omitted $family $op\n";
@@ -8453,6 +8450,10 @@ printf STDERR "affected: %d alias(es) from %d changed path(s)%s%s%s\n", $n_liste
     : "") : ""),
   ($n_harness ? sprintf(", and %d harness command(s), named above", $n_harness) : ""),
   $verdict{incomplete} ? "; INCOMPLETE, see UNMAPPED above" : "";
+if ($for_prepush && !$verdict{incomplete}) {
+  printf STDERR "affected: first-tier count=%d verdict=%s\n", scalar(@direct_selected),
+    join(",", verdict($n_first, $n_first, $n_all, 0)) || "ok";
+}
 # The trailer: the last line of stderr, one line, in this order.
 printf STDERR "affected: verdict=%s\n", join(",", grep { $verdict{$_} } qw(cross-cutting incomplete)) || "ok";
 exit($verdict{incomplete} ? 3 : 0);

@@ -5314,9 +5314,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
     writable directory or an existing regular file is written; symlinks, directories, FIFOs,
     devices, sockets, and descriptor paths (`-`, `/dev/fd/...`, `/proc/.../fd/...`) refuse with exit
     2 and leave the destination untouched. On an `INCOMPLETE` verdict (exit 3, `UNMAPPED` path) the
-    file is not written so an incomplete tier cannot read as a complete one. Where it is written,
-    stderr adds `affected: first-tier verdict=ok|cross-cutting`, the verdict `--referenced-only` would
-    end with (gh-ocannl-3300): `prepush`'s first-tier forms take both lists and both verdicts from it.
+    file is not written so an incomplete tier cannot read as a complete one.
     Use `--regular-only` with `--targets-out` to write only direct `runtest-` aliases after GPU
     selection (gh-ocannl-3126). The header counts direct aliases left out and stderr gives one
     `affected: --regular-only: omitted FAMILY @ALIAS` line per omitted `slow-` or `train-` alias.
@@ -7166,7 +7164,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   would ending that plan early save time. `affected` reads a scratch copy of the sources, so a built
   tree makes it no cheaper, and the full build reuses the reach the plan cached. Without the plan the
   build would ask the same thing while it holds a slot. What was asked twice was the reach of a
-  CROSS-CUTTING change, once for each list, and one `affected` now answers both (gh-ocannl-3300);
+  CROSS-CUTTING change, once for each list, and one `affected --for-prepush` now answers both, the first tier as a count of
+  the list's leading aliases (gh-ocannl-3300): not by `--targets-out`, whose file refuses an alias that
+  `prepush` accepts and leaves off, such as a `slow-` one in a directory with a comma in its name;
   (4) `fleet-worker.sh execution loop-statement <owner/repo> cc <branch>` (discovered via
   `tools/fleet-worker-candidates.sh`, bounded by `FLEET_FETCH_TIMEOUT`, default 60 s) exits 0 with
   empty stderr and a valid closed-grammar fact set matching the repository (derived from

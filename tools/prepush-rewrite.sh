@@ -11,10 +11,10 @@
 # `--list --or-first-tier` is one ask for a caller that wants the default list, or the first tier
 # where that list is a complete CROSS-CUTTING one: it then answers as `--referenced-only --list`.
 # Every other verdict is `--list`'s.
-# Both first-tier forms ask `affected` once (gh-ocannl-3300): its stdout is the default list, its
-# `--targets-out` file the first tier, its trailer the one's verdict and its `first-tier verdict=`
-# line the other's. An answer without the file or either verdict is refused. An answer from the
-# first tier states that tier's verdict on one stderr line of its own, `test-run: prepush:
+# Both first-tier forms ask `affected` once (gh-ocannl-3300): its stdout is the default list, whose
+# verdict is the trailer, and its `first-tier count=N verdict=V` line says that the first N aliases
+# are the first tier, and that tier's verdict. An answer without either is refused. An answer from
+# the first tier states that tier's verdict on one stderr line of its own, `test-run: prepush:
 # first-tier verdict=ok|cross-cutting`, written only after both lists and the harness commands were
 # read. A caller needs it beside affected's trailer: a refusal (exit 2) without it is not the wide
 # tier's.
@@ -105,11 +105,9 @@ prepush_rewrite() {
   trap - INT TERM HUP
   relay_pinned=1
   trap pp_close EXIT
-  pp_ask=(--for-prepush)
-  if [ "$pp_tier" = 1 ] || [ "$pp_or_tier" = 1 ]; then pp_ask+=(--targets-out "$pp_dir/first-tier"); fi
   pp_query() {
     pp_rc=0
-    bash "$runner_root/tools/test-run.sh" affected "${pp_ask[@]}" "${pp_since[@]}" >"$pp_dir/affected" 2>"$pp_dir/affected.err" ||
+    bash "$runner_root/tools/test-run.sh" affected --for-prepush "${pp_since[@]}" >"$pp_dir/affected" 2>"$pp_dir/affected.err" ||
       pp_rc=$?
     # A caller reads the trailer off this stderr (tools/merge-build-check.sh).
     cat "$pp_dir/affected.err" >&2 || die "prepush: could not pass on what $pp_asked printed; nothing run"
@@ -155,11 +153,11 @@ prepush_rewrite() {
   while IFS= read -r pp_line || [ -n "$pp_line" ]; do
     [ -z "$pp_line" ] || pp_harness+=("$pp_line")
   done <"$pp_dir/harnesses"
-  pp_collect() { # FILE: a list affected wrote, one alias a line
+  pp_collect() { # [N]: affected's list, or its first N aliases
     # The allowlist: one `@` operand per line, its last component a per-test
     # alias of one of the three families; any other line stops it.
     pp_keep=() pp_slow=() pp_train=() pp_all=0
-    while IFS= read -r pp_line || [ -n "$pp_line" ]; do
+    while [ "$pp_all" != "${1:-}" ] && { IFS= read -r pp_line || [ -n "$pp_line" ]; }; do
       pp_name=${pp_line##*/} pp_name=${pp_name#@} pp_name=${pp_name#@}
       case $pp_line in
         *[[:space:]]* | '' | [!@]*) pp_name= ;;
@@ -171,35 +169,33 @@ prepush_rewrite() {
         *) die "prepush: affected printed a line that is no per-test alias of runtest, slow or train: '$pp_line'; nothing run" ;;
       esac
       pp_all=$((pp_all + 1))
-    done <"$1"
+    done <"$pp_dir/affected"
   }
   if [ "$pp_or_tier" = 1 ] && [ "$pp_verdict" = cross-cutting ]; then pp_tier=1; fi
   if [ "$pp_tier" = 1 ]; then
     [ "$pp_verdict" = cross-cutting ] ||
       die "prepush: --referenced-only requires a complete CROSS-CUTTING default list; not cross-cutting: the pre-push run is plain prepush --since $pp_base; nothing run"
     pp_scope="FIRST TIER ONLY (--referenced-only; full reach belongs to a full-suite run on a CPU-only box)"
-    # Whole lines, so that a second one with no value still makes the answer unknown.
-    pp_first_verdict=$(sed -n '/^affected: first-tier verdict=/p' "$pp_dir/affected.err")
-    pp_first_verdict=${pp_first_verdict#affected: first-tier verdict=}
-    case $pp_first_verdict in
-      ok) pp_cross=0 ;;
-      cross-cutting) ;;
-      *) die "prepush: $pp_asked printed no first-tier verdict (one 'affected: first-tier verdict=ok' or '=cross-cutting' line, above): '$pp_first_verdict'; nothing run" ;;
-    esac
-    { [ -f "$pp_dir/first-tier" ] && sed '/^#/d' "$pp_dir/first-tier" >"$pp_dir/first-list"; } ||
-      die "prepush: $pp_asked wrote no first tier this runner can read; nothing run"
-    pp_collect "$pp_dir/affected"
+    # Every such line at once, so that a second one makes the answer unknown.
+    pp_first=$(sed -n '/^affected: first-tier /p' "$pp_dir/affected.err")
+    [[ $pp_first =~ ^affected:\ first-tier\ count=(0|[1-9][0-9]*)\ verdict=(ok|cross-cutting)$ ]] ||
+      die "prepush: $pp_asked printed no first-tier answer (one 'affected: first-tier count=N verdict=ok' or '=cross-cutting' line, above): '$pp_first'; nothing run"
+    pp_first_n=${BASH_REMATCH[1]} pp_first_verdict=${BASH_REMATCH[2]}
+    [ "$pp_first_verdict" = cross-cutting ] || pp_cross=0
+    pp_collect
+    [ "$pp_first_n" -le "$pp_all" ] ||
+      die "prepush: $pp_asked listed $pp_all alias(es) and counted $pp_first_n in their first tier; nothing run"
     pp_full_slow=(${pp_slow[@]+"${pp_slow[@]}"})
     pp_full_train=(${pp_train[@]+"${pp_train[@]}"})
     pp_full_all=$pp_all
-    pp_collect "$pp_dir/first-list"
+    pp_collect "$pp_first_n"
     # CI runs no slow alias, including those ranked link-only in the full list.
     pp_slow=(${pp_full_slow[@]+"${pp_full_slow[@]}"})
     pp_train=(${pp_full_train[@]+"${pp_full_train[@]}"})
     pp_all=$pp_full_all
     echo "test-run: prepush: first-tier verdict=$pp_first_verdict" >&2
   else
-    pp_collect "$pp_dir/affected"
+    pp_collect
   fi
   {
     printf 'test-run: prepush: %d of the %d alias(es) %s lists; left off: %d train- (the nightly CI run'\''s: run those the change exercises) and %d slow-' \
