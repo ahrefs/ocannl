@@ -781,10 +781,11 @@ print_harness_table() {
     $0 == me ": passed" { state = 1; n = 0; next }
     state == 0 { next }
     state == 1 && index($0, me ": ") == 1 {
-      if ($0 ~ /: harness tier passed in [0-9]+s$/) state = 2
+      if ($0 ~ "^" me ": harness tier passed in [0-9]+s$") state = 2
       next
     }
-    state == 2 && /^HARNESS [^ ]+ (--only .* )?finished in [0-9]+s [(]exit 0[)]$/ {
+    # The command is one of the two forms tools/test-harnesses.sh writes (read_affected); \047 is a quote.
+    state == 2 && /^HARNESS [^ \t\r\047]+ (--only \047[^\t\r\047]+\047 )?finished in [0-9]+s [(]exit 0[)]$/ {
       n++
       member_of[n] = ($3 == "--only") ? "" : key($2)
       seconds_of[n] = $5 + 0

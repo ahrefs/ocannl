@@ -1711,8 +1711,12 @@ $3}" run "$TMP/linuxbin:$TMP/dunebin" --all
   sed 's/(exit 0)$/(exit 1)/' "$dir/6/build.log" >"$TMP/ht-red.log"
   sed '/^HARNESS .* finished in /d' "$dir/6/build.log" >"$TMP/ht-none.log"
   sed '/^merge-build-check: passed$/d' "$dir/6/build.log" >"$TMP/ht-unpassed.log"
+  sed 's/^merge-build-check: harness tier passed/merge-build-check: diagnostic: harness tier passed/' \
+    "$dir/6/build.log" >"$TMP/ht-tier.log"
+  sed "s/--only '^x'/--only ^x/" "$dir/4/build.log" >"$TMP/ht-unquoted.log"
+  sed "s/--only '^x'/--only ''/" "$dir/4/build.log" >"$TMP/ht-selector.log"
   : >"$TMP/ht-empty.log"
-  for bad in failed more red none unpassed empty absent; do
+  for bad in failed more red none unpassed tier unquoted selector empty absent; do
     table "$dir/6/build.log" "$TMP/ht-$bad.log"
     if [ "$rc" = 2 ] && [ ! -s "$TMP/ht-out" ] && grep -qF "ht-$bad.log" "$TMP/ht-err"; then
       report 0 "--harness-table refuses a log not in its form: $bad"
