@@ -75,7 +75,8 @@ let () =
   Sweep.report "collecting" collected;
   p "an interrupt is not delivered inside a finaliser that runs during the swept call"
     (!finalised > 0 && Sweep.escapes collected);
-  let only_finaliser = Sweep.run ~functions:(Exact [ name ^ ".drop" ]) collecting in
+  (* [~within] names no required function, so only the sweep's emptiness can refuse it. *)
+  let only_finaliser = Sweep.run ~within:(Sweep.in_function (name ^ ".drop")) collecting in
   p "a sweep that selects only a finaliser's allocations is refused"
     (only_finaliser.points = 0 && not (Sweep.escapes only_finaliser));
   let inside = ref None in
