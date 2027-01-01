@@ -118,7 +118,20 @@ let count ?within f =
   let outcome = armed_call armed f in
   (!seen, outcome)
 
-type 'a point_result = { fired : bool; escaped : bool; clean : bool; outcome : ('a, exn) Result.t }
+type 'a point_result = {
+  fired : bool;
+  escaped : bool;
+  clean : bool;
+  fired_at : string list;  (** Under [~within], the stack the interrupt fired at. *)
+  outcome : ('a, exn) Result.t;
+}
+
+(* Which handler dropped the interrupt is readable only off the stack it fired at. *)
+let report_swallowed ~case ~k r =
+  if r.fired && not r.escaped then
+    Stdio.eprintf "interrupt_sweep%s point %d swallowed: %s, fired at: %s\n%!" case k
+      (match r.outcome with Ok _ -> "Ok" | Error exn -> Exn.to_string exn)
+      (String.concat ~sep:" < " r.fired_at)
 
 let run_point ?within ?(after = fun ~fired_at:_ -> true) ~k f =
   let seen = ref 0 and fired = ref false and armed = ref false and fired_at = ref [] in
@@ -133,7 +146,7 @@ let run_point ?within ?(after = fun ~fired_at:_ -> true) ~k f =
   let outcome = armed_call armed f in
   let escaped = match outcome with Error Stdlib.Sys.Break -> true | _ -> false in
   let clean = if !fired then after ~fired_at:!fired_at else true in
-  { fired = !fired; escaped; clean; outcome }
+  { fired = !fired; escaped; clean; fired_at = !fired_at; outcome }
 
 let run ?within ?functions ?points ?(after = fun ~fired_at:_ -> true) f =
   let t0 = Unix.gettimeofday () in
@@ -146,6 +159,7 @@ let run ?within ?functions ?points ?(after = fun ~fired_at:_ -> true) f =
   in
   let rec go k ~swallowed ~unclean ~unreached =
     let r = run_point ?within ~after ~k f in
+    report_swallowed ~case:"" ~k r;
     let swallowed = if r.fired && not r.escaped then swallowed + 1 else swallowed in
     let unclean = if r.fired && not r.clean then unclean + 1 else unclean in
     match points with
@@ -281,9 +295,7 @@ let maybe_run_child cases =
               match Int.of_string_opt k_str with
               | Some k when k >= 1 ->
                   let r = run_point ?within ~after:c.after ~k c.run in
-                  if r.fired && not r.escaped then
-                    Stdio.eprintf "interrupt_sweep[%s] point %d swallowed: %s\n%!" case k
-                      (match r.outcome with Ok () -> "Ok ()" | Error exn -> Exn.to_string exn);
+                  report_swallowed ~case:(Printf.sprintf "[%s]" case) ~k r;
                   if r.fired && not r.clean then
                     Stdio.eprintf "interrupt_sweep[%s] point %d unclean\n%!" case k;
                   Stdio.printf "%sfired=%d escaped=%d clean=%d\n%!" point_prefix
