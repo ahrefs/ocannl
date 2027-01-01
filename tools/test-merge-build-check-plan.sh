@@ -892,18 +892,15 @@ build --root . -j 4 @test/operations/runtest-fixture_costly @a/runtest-x" ] && !
      has 'tests tier: OWED -- the change is CROSS-CUTTING and its first tier is longer than the 200 aliases this build runs, so the whole list did not run here'; then
     report 0 'a cross-cutting change whose first tier is 201 aliases builds nothing and says so'
   else report 1 'a cross-cutting change whose first tier is 201 aliases builds nothing and says so' "exit $rc; $(cat "$TMP/record" | cut -c1-200); $(grep 'tests tier' "$TMP/out")"; fi
-  FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/tier-list FAKE_TIER_RC=3 FAKE_TIER_VERDICT=incomplete R=$APART run "$TMP/dunebin"
-  if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
-build --root . -j 4 @a/runtest-first" ] && has 'tests tier: OWED -- the change is CROSS-CUTTING and its first tier INCOMPLETE'; then
-    report 0 'an incomplete first tier builds what it holds and says the rest is owed'
-  else report 1 'an incomplete first tier builds what it holds and says the rest is owed' "exit $rc; $(cat "$TMP/record"); $(grep 'tests tier' "$TMP/out")"; fi
   # A first tier that was not read is not a wide one: a failed query, a status and a verdict at
-  # odds, no trailer of its own each fail the tier and show the ask.
+  # odds, no verdict of its own each fail the tier and show the ask. So does its verdict alone,
+  # without the default list's trailer, a second trailer in place of its own line, and its line twice.
   bad=
-  for probe in '1 ok' '2 ok' '0 cross-cutting' '3 ok' '0 none' '2 none' '75 ok'; do
-    # shellcheck disable=SC2086 # the probe's two words
+  for probe in '1 ok' '2 ok' '0 cross-cutting' '3 ok' '3 incomplete' '0 none' '2 none' '75 ok' \
+               '0 ok none' '2 cross-cutting none' '0 ok old' '2 cross-cutting old' '0 ok twice'; do
+    # shellcheck disable=SC2086 # the probe's two or three words
     set -- $probe
-    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/tier-list FAKE_TIER_RC=$1 FAKE_TIER_VERDICT=$2 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/tier-list FAKE_TIER_RC=$1 FAKE_TIER_VERDICT=$2 FAKE_LIST_TRAILER=${3:-} \
       R=$APART run "$TMP/dunebin"
     { [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] && ! has 'OWED' && ! has 'tests tier passed' &&
       has "tests tier FAILED (tools/test-run.sh prepush --since" &&

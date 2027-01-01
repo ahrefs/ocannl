@@ -598,6 +598,47 @@ STUB
   fi
 fi
 
+if harness_leg 'targets-out first-tier verdict'; then
+  # One ask gives what the two did (gh-ocannl-3300): --targets-out's file and its
+  # `first-tier verdict=` line are --referenced-only's list and trailer, beside
+  # the cross-cutting default list and its own, for a narrow first tier and a wide one.
+  # An incomplete list, which writes no file, has no such line.
+  vt_label='one --targets-out ask gives the lists and verdicts of a default and a --referenced-only ask'
+  vt_detail= vt_file=$TMP/vt-first.targets
+  for vt_case in "ok|lib/core.ml lib/leaf.ml lib/stubbed.ml lib/myppx.ml" "cross-cutting|dune-project"; do
+    IFS='|' read -r vt_want vt_args <<<"$vt_case"
+    # shellcheck disable=SC2086 # the case's operands, split on purpose
+    affected --for-prepush --referenced-only --files $vt_args
+    trailer
+    cp "$out" "$TMP/vt-tier"; vt_tier=$verdict/$rc
+    # shellcheck disable=SC2086
+    affected --for-prepush --files $vt_args
+    trailer
+    cp "$out" "$TMP/vt-list"; vt_list=$verdict/$rc
+    # shellcheck disable=SC2086
+    affected --for-prepush --targets-out "$vt_file" --files $vt_args
+    trailer
+    vt_first=$(sed -n 's/^affected: first-tier verdict=//p' "$err")
+    sed '/^#/d' "$vt_file" >"$TMP/vt-file-tier"
+    { [ "$vt_list" = cross-cutting/0 ] && [ "$vt_list" = "$verdict/$rc" ] && [ "$vt_tier" = "$vt_first/0" ] && [ "$vt_first" = "$vt_want" ] &&
+      [ -s "$TMP/vt-tier" ] && cmp -s "$TMP/vt-list" "$out" && cmp -s "$TMP/vt-tier" "$TMP/vt-file-tier"; } ||
+      vt_detail="$vt_args: two asks gave $vt_list and $vt_tier, one gave $verdict/$rc and '$vt_first' (want $vt_want); tier: $(diff "$TMP/vt-tier" "$TMP/vt-file-tier" | tr '\n' ' '); $(tail -n 5 "$err" | tr '\n' '|')"
+  done
+  rm -f "$vt_file"
+  affected --for-prepush --targets-out "$vt_file" --files nowhere/ghost.ml
+  { [ "$rc" = 3 ] && ! grep -q 'first-tier verdict=' "$err"; } ||
+    vt_detail="incomplete: exit $rc; $(tail -n 5 "$err" | tr '\n' '|')"
+  if [ -z "$vt_detail" ]; then report 0 "$vt_label"; else report 1 "$vt_label" "$vt_detail"; fi
+  vt_label='negative control: a first tier judged by the whole list reads cross-cutting'
+  if run_affected_mutant "$vt_label" \
+      'verdict($n_first, $n_first, $n_all, scalar @unmapped)' 'verdict($n_first, $n_verdict_listed, $n_all, scalar @unmapped)' \
+      --for-prepush --targets-out "$vt_file" --files lib/core.ml lib/leaf.ml lib/stubbed.ml lib/myppx.ml; then
+    if alias_reader_completed && [ "$rc" = 0 ] && grep -qxF 'affected: first-tier verdict=cross-cutting' "$err"; then report_mutant 0 "$vt_label"
+    else report_mutant 1 "$vt_label" "mutant exit $rc; $(tail -n 5 "$err" | tr '\n' '|')"; fi
+  fi
+  rm -f "$vt_file"
+fi
+
 # From here on the reader has its probe: small projects of their own.
 unset OCANNL_TOOL_AFFECTED_PROBE
 if harness_leg 'targets-out and slow- alias backends'; then

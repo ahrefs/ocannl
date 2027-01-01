@@ -7,7 +7,7 @@
     sub bail { exit $fail_rc; }
 
     my %scalar_tags = map { $_ => 1 } qw(
-      tests tests_verdict tests_incomplete has_ask_first
+      tests tests_verdict tests_incomplete
       tests_owed train_why linux_why linux_leg_args
     );
     my %valid_tests = map { $_ => 1 } qw(list owed);
@@ -96,7 +96,7 @@
 
       for my $req (keys %scalar_tags) { bail() unless exists $scalars{$req}; }
       bail() unless $valid_tests{$scalars{tests}} && $valid_verdict{$scalars{tests_verdict}}
-                 && $valid_bit{$scalars{tests_incomplete}} && $valid_bit{$scalars{has_ask_first}};
+                 && $valid_bit{$scalars{tests_incomplete}};
       bail() if $scalars{tests_verdict} eq "cross-cutting" && $scalars{tests} eq "list"
              && $scalars{tests_incomplete} eq "0" && !@list;
 
@@ -110,13 +110,7 @@
 
       write_lines("$tests_dir/list", \@list);
       write_lines("$tests_dir/sweep-list", \@sweep);
-      if ($scalars{has_ask_first} eq "1") {
-        write_lines("$tests_dir/ask", \@reasons);
-        write_lines("$tests_dir/ask-first", \@deps);
-      } else {
-        unlink "$tests_dir/ask-first";
-        write_lines("$tests_dir/ask", [@reasons, @deps]);
-      }
+      write_lines("$tests_dir/ask", [@reasons, @deps]);
 
       open my $mh, ">", "$tests_dir/cache-meta" or bail();
       binmode $mh;
@@ -132,11 +126,11 @@
     }
 
     bail() unless $mode eq "store";
-    my ($has_ask_first, $tests, $tests_verdict, $tests_incomplete,
+    my ($tests, $tests_verdict, $tests_incomplete,
         $tests_owed, $train_why, $linux_why, $linux_leg_args, @needs) = @rest;
 
     bail() unless $valid_tests{$tests} && $valid_verdict{$tests_verdict}
-               && $valid_bit{$tests_incomplete} && $valid_bit{$has_ask_first};
+               && $valid_bit{$tests_incomplete};
     for my $s ($tests_owed, $train_why, $linux_why, $linux_leg_args, @needs) {
       bail() if !defined $s || index($s, "\n") >= 0 || index($s, "\0") >= 0;
     }
@@ -173,7 +167,7 @@
     }
 
     my @deps;
-    my $dep_file = $has_ask_first eq "1" ? "$tests_dir/ask-first" : "$tests_dir/ask";
+    my $dep_file = "$tests_dir/ask";
     if (-f $dep_file) {
       open my $dh, "<", $dep_file or bail();
       binmode $dh;
@@ -210,7 +204,6 @@
     $ok &&= print $fh "tests\t$tests\n";
     $ok &&= print $fh "tests_verdict\t$tests_verdict\n";
     $ok &&= print $fh "tests_incomplete\t$tests_incomplete\n";
-    $ok &&= print $fh "has_ask_first\t$has_ask_first\n";
     $ok &&= print $fh "tests_owed\t$tests_owed\n";
     $ok &&= print $fh "train_why\t$train_why\n";
     $ok &&= print $fh "linux_why\t$linux_why\n";

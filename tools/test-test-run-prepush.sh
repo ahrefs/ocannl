@@ -102,13 +102,19 @@ case " $* " in
     cat "${PP_HARNESS_ERR:-/dev/null}" >&2
     exit "${PP_HARNESS_RC:-0}" ;;
 esac
-printf '%s\n' "$*" >>"$PP_AFFECTED_CALLS"
-case " $* " in
-  *" --referenced-only "*)
-    cat "${PP_TIER_OUT:-$PP_AFFECTED_OUT}"
-    cat "${PP_TIER_ERR:-$PP_AFFECTED_ERR}" >&2
-    exit "${PP_TIER_RC:-${PP_AFFECTED_RC:-0}}" ;;
-esac
+# The first tier goes to --targets-out's FILE (the call's record names it FILE), its verdict to
+# stderr before the trailer: PP_TIER_OUT, absent for none, and PP_TIER_ERR's. An incomplete answer
+# (exit 3) has neither.
+asked=$*
+if [ "${2:-}" = --targets-out ]; then
+  asked="$1 $2 FILE ${*:4}"
+  if [ "${PP_AFFECTED_RC:-0}" != 3 ]; then
+    tier=${PP_TIER_OUT:-$PP_AFFECTED_OUT}
+    [ ! -e "$tier" ] || { echo '# affected: direct tier (a fixture)'; cat "$tier"; } >"$3"
+    sed -n 's/^affected: verdict=/affected: first-tier verdict=/p' "${PP_TIER_ERR:-$PP_AFFECTED_ERR}" >&2
+  fi
+fi
+printf '%s\n' "$asked" >>"$PP_AFFECTED_CALLS"
 cat "$PP_AFFECTED_OUT"
 cat "$PP_AFFECTED_ERR" >&2
 exit "${PP_AFFECTED_RC:-0}"
@@ -133,7 +139,7 @@ pp_probe() { # tag rc argv...: prepush against the stand-in's list, its stderr t
   [ "$rc" != 3 ] || err=$pp_inc_err
   if [ "${pp_tier_fixture:-0}" = 1 ]; then out=$pp_tier_full_out; err=$pp_tier_full_err; fi
   : >"$TMP/$tag.affected"
-  PP_TIER_OUT=$pp_out PP_TIER_ERR=$pp_err PP_TIER_RC=$rc \
+  PP_TIER_OUT=$pp_out PP_TIER_ERR=$pp_err \
   PP_AFFECTED_CALLS=$TMP/$tag.affected PP_AFFECTED_OUT=$out PP_AFFECTED_ERR=$err PP_AFFECTED_RC=$rc \
     TMPDIR=$pp_tmp argv_probe "$tag" prepush "$@"
   pp_asked=$(cat "$TMP/$tag.affected")
@@ -334,8 +340,8 @@ pp_scan_probes() {
 }
 pp_scan_probes
 
-# First-tier mode must pass the flag to affected, preserve filtering, and
-# label the result even after the shared launcher's green verdict.
+# First-tier mode must take both lists from one answer of affected, preserve
+# filtering, and label the result even after the shared launcher's green verdict.
 pp_tier_full_out=$TMP/pp-tier-full.out pp_tier_full_err=$TMP/pp-tier-full.err
 cat "$pp_out" >"$pp_tier_full_out"
 printf '%s\n' '@link/runtest-only' '@link/slow-only' >>"$pp_tier_full_out"
@@ -347,7 +353,7 @@ pp_tier_check() {
     local opts=()
     case $mode in list) opts=(--list) ;; start) opts=(--start) ;; esac
     pp_probe "pp-tier-$mode" 0 --referenced-only --since base ${opts[@]+"${opts[@]}"}
-    { [ "$argv_rc" = 0 ] && [ "$pp_asked" = $'--for-prepush --since base\n--for-prepush --referenced-only --since base' ] &&
+    { [ "$argv_rc" = 0 ] && [ "$pp_asked" = '--for-prepush --targets-out FILE --since base' ] &&
       grep -qF 'FIRST TIER ONLY (--referenced-only)' <<<"$argv_err" &&
       grep -qxF 'test-run: prepush: train: @b/train-z' <<<"$argv_err" &&
       grep -qxF 'test-run: prepush: slow: @a/slow-y' <<<"$argv_err" &&
@@ -489,14 +495,14 @@ pp_limit_source_checks() {
 }
 pp_limit_source_checks
 
-# Negative control: accepting the flag without passing it through must fail.
+# Negative control: running the default list in the first tier's place must fail.
 if ! cut_mutant prepush-rewrite.sh "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" \
-     perl -pe 's/^    pp_query --referenced-only$/    pp_query/'; then
-  report 1 "prepush --referenced-only: missing-forwarding mutant loses the oracle" "the mutant was not made: $cut_why"
+     perl -pe 's/^    pp_collect "\$pp_dir\/first-list"$/    pp_collect "\$pp_dir\/affected"/'; then
+  report 1 "prepush --referenced-only: default-list mutant loses the oracle" "the mutant was not made: $cut_why"
 else
   pp_tier_check
-  if [ -n "$pp_tier_detail" ]; then report 0 "prepush --referenced-only: missing-forwarding mutant loses the oracle";
-  else report 1 "prepush --referenced-only: missing-forwarding mutant loses the oracle" "mutant survived"; fi
+  if [ -n "$pp_tier_detail" ]; then report 0 "prepush --referenced-only: default-list mutant loses the oracle";
+  else report 1 "prepush --referenced-only: default-list mutant loses the oracle" "mutant survived"; fi
 fi
 cp "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"
 
@@ -508,7 +514,7 @@ pp_tier_guard_check() {
     local opts=()
     case $mode in list) opts=(--list) ;; start) opts=(--start) ;; esac
     pp_probe "pp-tier-ok-$mode" 0 --referenced-only --since base ${opts[@]+"${opts[@]}"}
-    { [ "$argv_rc" = 2 ] && [ -z "$argv_calls" ] && [ "$pp_asked" = '--for-prepush --since base' ] &&
+    { [ "$argv_rc" = 2 ] && [ -z "$argv_calls" ] && [ "$pp_asked" = '--for-prepush --targets-out FILE --since base' ] &&
       grep -qF 'not cross-cutting: the pre-push run is plain prepush' <<<"$argv_err" &&
       [ -z "$(pp_left)" ]; } || { pp_guard_detail="$mode: exit $argv_rc; $pp_asked; $argv_err"; return; }
   done
@@ -518,35 +524,47 @@ if [ -z "$pp_guard_detail" ]; then report 0 "prepush --referenced-only: non-cros
 else report 1 "prepush --referenced-only: non-cross-cutting defaults refuse run/list/start" "$pp_guard_detail"; fi
 
 # One ask for the default list or, where that list is a complete cross-cutting one, its first tier
-# (gh-ocannl-3258): the default list is queried once, and the answer is --list's or
-# --referenced-only --list's, stdout, status and the order of the two verdicts included.
+# (gh-ocannl-3300): affected is queried once, and the answer is --list's or --referenced-only
+# --list's, stdout and status included. It states the tier's verdict only where it answers from the
+# tier (`-` for none), and an answer of affected's that lacks either verdict or the tier's file is
+# refused without that statement.
 pp_or_tier_check() {
-  local name want_rc want_asked want_verdicts out err rc tier list=$'@a/runtest-x\n@@runtest-root\n@a/runtest-slow-ish\n@train-dir/runtest-q'
-  local one='--for-prepush --since base' both=$'--for-prepush --since base\n--for-prepush --referenced-only --since base'
+  local name want_rc want_tier want_verdicts out err rc tier tier_out list=$'@a/runtest-x\n@@runtest-root\n@a/runtest-slow-ish\n@train-dir/runtest-q'
+  local one='--for-prepush --targets-out FILE --since base'
   printf '%s\n' 'affected: verdict=cross-cutting,incomplete' >"$TMP/pp-or-both-verdict"
   printf '%s\n' '@a/runtest-first' >"$TMP/pp-or-first-list"
   printf '%s\n' 'affected: verdict=ok' >"$TMP/pp-or-first-verdict"
+  printf '%s\n' 'affected: verdict=incomplete' >"$TMP/pp-or-odd-verdict"
+  printf '%s\n' 'affected: verdict=ok' 'affected: verdict=' >"$TMP/pp-or-two-verdicts"
   pp_or_detail=
-  while IFS='|' read -r name rc err tier want_rc want_asked want_verdicts out; do
-    [ "$want_asked" = one ] && want_asked=$one || want_asked=$both
+  while IFS='|' read -r name rc err tier want_rc want_tier want_verdicts out; do
+    tier_out=$TMP/pp-or-first-list
+    [ "$name" != no-tier-file ] || tier_out=$TMP/pp-or-no-file
+    [ "$want_tier" != - ] || want_tier=
     [ "$out" = first ] && out=@a/runtest-first
     [ "$out" = list ] && out=$list
     : >"$TMP/pp-or-tier-$name.affected"
     PP_AFFECTED_CALLS=$TMP/pp-or-tier-$name.affected PP_AFFECTED_OUT=$pp_out PP_AFFECTED_ERR=$err PP_AFFECTED_RC=$rc \
-      PP_TIER_OUT=$TMP/pp-or-first-list PP_TIER_ERR=$tier PP_TIER_RC=0 TMPDIR=$pp_tmp \
+      PP_TIER_OUT=$tier_out PP_TIER_ERR=$tier TMPDIR=$pp_tmp \
       argv_probe "pp-or-tier-$name" prepush --since base --list --or-first-tier
     pp_asked=$(cat "$TMP/pp-or-tier-$name.affected")
-    [ "$argv_rc" = "$want_rc" ] && [ -z "$argv_calls" ] && [ "$pp_asked" = "$want_asked" ] && [ "$argv_out" = "$out" ] &&
-      [ "$(sed -n 's/^affected: verdict=//p' <<<"$argv_err" | tr '\n' ' ')" = "$want_verdicts " ] && [ -z "$(pp_left)" ] || {
+    [ "$argv_rc" = "$want_rc" ] && [ -z "$argv_calls" ] && [ "$pp_asked" = "$one" ] && [ "$argv_out" = "$out" ] &&
+      [ "$(sed -n 's/^test-run: prepush: first-tier verdict=//p' <<<"$argv_err")" = "$want_tier" ] &&
+      [ "$(sed -n 's/^affected: verdict=//p' <<<"$argv_err" | tr '\n' ' ')" = "${want_verdicts:+$want_verdicts }" ] && [ -z "$(pp_left)" ] || {
       pp_or_detail="$name: exit $argv_rc; affected=$pp_asked; $argv_out; $argv_err"; return; }
   done <<CASES
-ok|0|$pp_err|$TMP/pp-or-first-verdict|0|one|ok|list
-incomplete|3|$pp_inc_err|$TMP/pp-or-first-verdict|3|one|incomplete|list
-both|3|$TMP/pp-or-both-verdict|$TMP/pp-or-first-verdict|2|one|cross-cutting,incomplete|
-narrow|0|$pp_tier_full_err|$TMP/pp-or-first-verdict|0|both|cross-cutting ok|first
-wide|0|$pp_tier_full_err|$pp_tier_full_err|2|both|cross-cutting cross-cutting|
+ok|0|$pp_err|$TMP/pp-or-first-verdict|0|-|ok|list
+incomplete|3|$pp_inc_err|$TMP/pp-or-first-verdict|3|-|incomplete|list
+both|3|$TMP/pp-or-both-verdict|$TMP/pp-or-first-verdict|2|-|cross-cutting,incomplete|
+narrow|0|$pp_tier_full_err|$TMP/pp-or-first-verdict|0|ok|cross-cutting|first
+wide|0|$pp_tier_full_err|$pp_tier_full_err|2|cross-cutting|cross-cutting|
+no-list-verdict|0|/dev/null|$TMP/pp-or-first-verdict|2|-||
+no-tier-verdict|0|$pp_tier_full_err|/dev/null|2|-|cross-cutting|
+odd-tier-verdict|0|$pp_tier_full_err|$TMP/pp-or-odd-verdict|2|-|cross-cutting|
+two-tier-verdicts|0|$pp_tier_full_err|$TMP/pp-or-two-verdicts|2|-|cross-cutting|
+no-tier-file|0|$pp_tier_full_err|$TMP/pp-or-first-verdict|2|-|cross-cutting|
 CASES
-  # The copy of the default list's stderr fails, before a first tier that would answer `ok`.
+  # The copy of affected's stderr fails, before a first tier that would answer `ok`.
   mkdir -p "$TMP/pp-or-bin"
   cat >"$TMP/pp-or-bin/cat" <<STUB
 #!/bin/sh
@@ -567,8 +585,25 @@ STUB
     pp_or_detail="lost: exit $argv_rc; affected=$(cat "$TMP/pp-or-tier-lost.affected"); $argv_out; $argv_err"
 }
 pp_or_tier_check
-if [ -z "$pp_or_detail" ]; then report 0 "prepush --list --or-first-tier: one default query answers the list or its first tier";
-else report 1 "prepush --list --or-first-tier: one default query answers the list or its first tier" "$pp_or_detail"; fi
+if [ -z "$pp_or_detail" ]; then report 0 "prepush --list --or-first-tier: one query answers the list or its first tier";
+else report 1 "prepush --list --or-first-tier: one query answers the list or its first tier" "$pp_or_detail"; fi
+# Negative controls: an answer without the tier's verdict, or without the list's, read as `ok`.
+for pp_control in tier list; do
+  case $pp_control in
+    tier) pp_rewrite='s/^      ok\) pp_cross=0 ;;$/      ok | "") pp_cross=0 ;;/' ;;
+    list) pp_rewrite='s/^    \[ "\$\(tail -n 1 .*$/    : ||/; s/^      ok\) ;;$/      ok | "") ;;/' ;;
+  esac
+  if ! cut_mutant prepush-rewrite.sh "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" perl -pe "$pp_rewrite"; then
+    report 1 "prepush --or-first-tier: reading no $pp_control verdict as ok loses the oracle" "the mutant was not made: $cut_why"
+  else
+    pp_or_tier_check
+    case $pp_or_detail in
+      "no-$pp_control-verdict: exit 0;"*) report 0 "prepush --or-first-tier: reading no $pp_control verdict as ok loses the oracle" ;;
+      *) report 1 "prepush --or-first-tier: reading no $pp_control verdict as ok loses the oracle" "${pp_or_detail:-mutant survived}" ;;
+    esac
+  fi
+  cp "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"
+done
 # Each blocker has an oracle: losing full-list slow aliases or the default
 # verdict guard must turn the corresponding probe red.
 for pp_control in slow guard; do
@@ -832,8 +867,8 @@ if [ -z "$pp_detail" ]; then report 0 "$pp_verdict_label"; else report 1 "$pp_ve
 pp_nc_label="negative control: reading affected's prose and exit status instead, every case but the two they also decide goes red"
 if ! cut_mutant prepush-rewrite.sh "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" \
      perl -0pe 's/\n    pp_verdict=.*?\n  }\n  pp_query\n/\n    pp_incomplete=\$((pp_rc \/ 3))\n    pp_cross=0\n    ! grep -q "^affected: CROSS-CUTTING:" "\$pp_dir\/affected.err" || pp_cross=1\n  }\n  pp_query\n/s' ||
-   { grep -v '^ *#' "$repeat_root/tools/prepush-rewrite.sh" | grep -qF 'verdict=' &&
-     cut_why="grep: prepush-rewrite.sh still reads verdict="; }; then
+   { grep -v '^ *#' "$repeat_root/tools/prepush-rewrite.sh" | grep -qF 'affected: verdict=' &&
+     cut_why="grep: prepush-rewrite.sh still reads affected: verdict="; }; then
   report 1 "$pp_nc_label" "the mutant was not made: $cut_why"
 else
   pp_held=

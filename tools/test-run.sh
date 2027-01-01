@@ -196,7 +196,7 @@
 # base or paths.
 #
 # `prepush --referenced-only` (gh-ocannl-2072) requires a complete default
-# CROSS-CUTTING verdict, then asks affected for its first tier:
+# CROSS-CUTTING verdict, and takes the first tier from the same `affected` answer:
 # only that tier is filtered and launched (with --start or --list too), but
 # slow- names always come from the full default list, including link-only ones.
 # Its recorded verdict and closing scope line say FIRST TIER ONLY: a batch

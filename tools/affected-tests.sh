@@ -52,6 +52,11 @@
 # is created, an existing file is left untouched, stderr notes the refusal, and
 # stdout and the `affected: verdict=...` trailer exit 3 as usual. Incompatible
 # with `--harnesses` and `--harness-census` (exit 2).
+# When FILE is written, one stderr line `affected: first-tier verdict=V` gives
+# the first tier's own verdict, what `--referenced-only` would end with: `ok`, or
+# `cross-cutting` when that tier alone spans over half the per-test aliases
+# (gh-ocannl-3300). Like the trailer it describes the unfiltered reach. It is no
+# `affected: verdict=` line, so the trailer stays the only one.
 # `--regular-only` (gh-ocannl-3126) requires `--targets-out`. It writes only
 # selected direct `runtest-` aliases, using the family of each alias's final
 # component after GPU selection. The header counts omitted direct `slow-` and
@@ -8370,6 +8375,7 @@ if (length $targets_out) {
     print STDERR "affected: --targets-out: list is INCOMPLETE (see UNMAPPED above); not writing $targets_out\n";
   } else {
     printf STDERR "affected: --targets-out: wrote %d direct alias(es) to %s\n", scalar(@targets_selected), $targets_out;
+    printf STDERR "affected: first-tier verdict=%s\n", join(",", verdict($n_first, $n_first, $n_all, scalar @unmapped)) || "ok";
     for my $op (@targets_omitted) {
       my ($family) = $op =~ m{(?:^\@|/)(slow-|train-)[^/]+\z};
       print STDERR "affected: --regular-only: omitted $family $op\n";
