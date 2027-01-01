@@ -529,7 +529,8 @@
 #     probe reads `HEAD^1:f` (gh-ocannl-2564); both probes load) reaches what
 #     dune says changed: a rule of its directory that differs
 #     between the probes. A changed twin lists its aliases. A changed
-#     compiler product reaches its stanza as a whole. A library alias module
+#     compiler product reaches its stanza as a whole, a library's stub archive
+#     and stub shared object (`dllNAME_stubs.so`) included. A library alias module
 #     (.ml-gen) listed by dune describe workspace follows that library's
 #     whole or split classification below and still reaches rules reading
 #     that file directly. This adds no filename inference
@@ -5742,8 +5743,10 @@ if (@scoped) {
           push @why, "a changed rule for $t, whose module no stanza here owns" if !@ix && $new_side;
         } elsif ($tb =~ /\.o$/) {
           $whole{$_} = 1 for obj_owners($t);
-        } elsif ($tb =~ /^(?:lib(.+)_stubs\.a|(.+)\.(?:cmxa|cma|cmxs|a))$/) {
-          my ($n, $stubs) = ($1 // $2, defined $1);
+        } elsif ($tb =~ /^(?:lib(.+)_stubs\.a|dll(.+)_stubs\.(?:so|dll)|(.+)\.(?:cmxa|cma|cmxs|a))$/) {
+          # A library's C stubs are linked twice, as an archive and as a shared object
+          # for bytecode (`.so`, macOS included; `.dll` on Windows).
+          my ($n, $stubs) = ($1 // $2 // $3, !defined $3);
           my @ix = grep { $st[$_]{kind} eq "library" && $st[$_]{dir} eq $td && $st[$_]{units}{$n} } 0 .. $#st;
           # A library's archive lists its modules: a membership change changes it.
           next if !$stubs && @ix && !grep { !$split{$_} } @ix;
