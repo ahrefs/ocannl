@@ -521,7 +521,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   a cross-cutting change's first tier included: that is the bound's share. So is a list that costs
   more than 3000 recorded CPU seconds (`TESTS_CPU_MAX`, by `tools/ci-shard.sh cost`, which sums CI's
   `WEIGHTS`): the count hid the few tests that take minutes, and 172 aliases of 4448 s overran the
-  bound on a loaded box (gh-ocannl-3194). `prepush` refuses to launch over either limit. Timed on 2026-11-13,
+  bound on a loaded box (gh-ocannl-3194). `prepush` refuses to launch over either limit. The list
+  and the harness tier share a third one, 1200 recorded seconds (`TIERS_MAX`, gh-ocannl-3269): see
+  *What sets the length of the merge build's harness tier*. Timed on 2026-11-13,
   each tier from a fresh clone under a `--cpu` slot, on mac-studio at load 5 to 8 and on an idle
   minix-amd-linux: format 4 s and 3 s, compile 136 s and 137 s, the whole shell tier 422 s and
   344 s, and the tests tier on `low_level.ml`'s first tier, 411 aliases and the widest list
@@ -1466,7 +1468,17 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   362 s to 115 s (`prepush`, one leg). A change that reaches few members gains most. One that
   reaches many gains about a tenth, since there the sum decides: about 670 s for staging#3286's
   33 members, against 740 s, with the longest member of the whole tier,
-  `tools/test-mutation-run.sh`, at 236 s. So split a member when it is what a common change waits
+  `tools/test-mutation-run.sh`, at 236 s. The tests tier and this one share the 1800 s bound:
+  600 s of it are left to the format and compile tiers, and the tests' recorded CPU seconds over
+  `TEST_JOBS` plus the harnesses' recorded seconds (`HARNESS_SECONDS`, four lanes filled in
+  manifest order) must fit the other 1200 (`TIERS_MAX`, all in `tools/merge-build-check.sh`,
+  gh-ocannl-3269). Over that the harnesses do not run there: `--plan --base origin/master` prints
+  both figures and names each reached member as an owed `linux:member:` need, with the
+  `tools/linux-shell-leg.sh` command that records it. Where the base changed the harness manifest,
+  no run on the head covers them, and the plan owes the suite (`runtest`) instead, keeping only the
+  tests the harness scope needs. So a full tests tier (750 s) leaves room for
+  450 s of harnesses, and a change of `tools/test-run.sh` (about 620 s) for 2320 CPU seconds of
+  tests. So split a member when it is what a common change waits
   for, and otherwise cut work. A file one or two legs read is declared for them
   (`# affected-reads: PATH --only 'ERE'`) and its name written in two parts in the code, since
   what the text names reaches every leg: this note costs legs 36f and 36g of `digest`, and
@@ -7265,8 +7277,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   any `--dune` sweep-driver targets; bare `--plan` (including the `PENDING` whole-manifest case),
   `--plan --base`, and `--plan-merge` all print the need and its
   `tools/linux-shell-leg.sh --all-harnesses` command. A merge build running on
-  Linux still satisfies a scoped harness tier and scheduled sweep-driver aliases by itself, owing
-  `linux:@ALIAS` only if a reached sweep-driver alias is absent from the effective list; non-Linux
+  Linux still satisfies a scoped harness tier (one within `TIERS_MAX`, gh-ocannl-3269) and
+  scheduled sweep-driver aliases by itself, owing `linux:@ALIAS` only if a reached sweep-driver alias is absent from the effective list; non-Linux
   hosts still owe `linux:member:<MEMBER>` (collapsed to `linux:harnesses` when the entire manifest
   is reached, a census ask fails on a matched script, or a base-added member is absent from the PR
   head) and `linux:@<DIR>/runtest-<NAME>` for every reached sweep-driver alias. `tools/merge-build-check.sh --plan --base REV` and `--plan-merge`

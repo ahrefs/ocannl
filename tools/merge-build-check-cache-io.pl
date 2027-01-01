@@ -64,7 +64,7 @@
       bail() unless @lines >= 3 && $lines[0] eq "schema\tv1" && $lines[1] eq "key\t$key"
                  && $lines[-1] eq "end\tv1";
 
-      my (%scalars, @needs, @list, @reasons, @deps);
+      my (%scalars, @needs, @list, @sweep, @reasons, @deps);
       for my $i (2 .. $#lines - 1) {
         my $ln = $lines[$i];
         my $tab = index($ln, "\t");
@@ -80,6 +80,9 @@
         } elsif ($tag eq "list") {
           bail() unless valid_list($val);
           push @list, $val;
+        } elsif ($tag eq "sweep") {
+          bail() unless valid_list($val);
+          push @sweep, $val;
         } elsif ($tag eq "reason_line") {
           bail() unless valid_reason($val);
           push @reasons, $val;
@@ -106,6 +109,7 @@
       }
 
       write_lines("$tests_dir/list", \@list);
+      write_lines("$tests_dir/sweep-list", \@sweep);
       if ($scalars{has_ask_first} eq "1") {
         write_lines("$tests_dir/ask", \@reasons);
         write_lines("$tests_dir/ask-first", \@deps);
@@ -138,15 +142,17 @@
     }
     for my $n (@needs) { bail() unless valid_need($n); }
 
-    my @list;
-    if (-f "$tests_dir/list") {
-      open my $lh, "<", "$tests_dir/list" or bail();
+    my (@list, @sweep);
+    for my $f (["list", \@list], ["sweep-list", \@sweep]) {
+      my ($name, $aliases) = @$f;
+      next unless -f "$tests_dir/$name";
+      open my $lh, "<", "$tests_dir/$name" or bail();
       binmode $lh;
       while (my $ln = <$lh>) {
         $ln =~ s/\r?\n\z//;
         next unless length($ln);
         bail() if index($ln, "\0") >= 0 || !valid_list($ln);
-        push @list, $ln;
+        push @$aliases, $ln;
       }
       close $lh;
     }
@@ -211,6 +217,7 @@
     $ok &&= print $fh "linux_leg_args\t$linux_leg_args\n";
     for my $n (@needs) { $ok &&= print $fh "need\t$n\n"; }
     for my $l (@list) { $ok &&= print $fh "list\t$l\n"; }
+    for my $l (@sweep) { $ok &&= print $fh "sweep\t$l\n"; }
     for my $r (@reasons) { $ok &&= print $fh "reason_line\t$r\n"; }
     for my $d (@deps) { $ok &&= print $fh "dep\t$d\n"; }
     $ok &&= print $fh "end\tv1\n";

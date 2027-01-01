@@ -1493,4 +1493,163 @@ BADSORT
 }
 harness_leg_run 'cross-cutting sweep-driver aliases run in tests tier and scope shell tier to harness census #cross-sweep' cross_sweep_leg
 
+# The tests and harness tiers share TIERS_MAX recorded seconds (gh-ocannl-3269). The fixture's rows
+# stand for the two cost tables; at four jobs 2400 CPU seconds of tests are 600 s.
+tiers_fit_leg() {
+  local linux_bin=$TMP/linuxbin:$TMP/dunebin tf_head tf_repo tf_manifest tf_list tf_how stale
+  weigh_harnesses() { # ROWS: R's harness table gains ROWS, uncommitted
+    perl -pe "s/^(HARNESS_SECONDS=')\$/\$1\n$1/" "$HERE/merge-build-check.sh" >"$R/tools/merge-build-check.sh"
+  }
+  tf_manifest=$TMP/tf-manifest tf_list=$TMP/tf-list tf_repo=$TMP/owed-tiers-fit.git
+  printf '%s\n' tools/test-one.sh tools/test-two.sh tools/test-three.sh >"$tf_manifest"
+  printf '%s\n' '@test/operations/runtest-fixture_costly' >"$tf_list"
+  git init -q --bare "$tf_repo"
+  fixture tiers-fit
+  seed_members tools/test-one.sh tools/test-two.sh tools/test-three.sh
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side && merge_side
+  tf_head=$(git -C "$R" rev-parse 'HEAD^2')
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh --only '\''^x'\''\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
+  weigh_harnesses 'one 600 two 10'
+
+  # 1. At the limit both tiers run here.
+  weigh_fixture 2400
+  FAKE_MANIFEST=$tf_manifest FAKE_LIST=$tf_list run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" &&
+     has 'tests and harness tiers: about 600 s of tests and 600 s of harnesses by their records, of the 1200 s both have' &&
+     ! has 'that does not fit'; then
+    report 0 'a plan at the shared limit owes nothing and says what it counted'
+  else report 1 'a plan at the shared limit owes nothing and says what it counted' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 2. One second over, the plan names each reached harness as owed, and the build stops before it
+  #    runs a test.
+  weigh_fixture 2401
+  FAKE_MANIFEST=$tf_manifest FAKE_LIST=$tf_list run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] &&
+     has 'harness tier: OWED (linux:member:MEMBER for each below) -- the harnesses the change reaches do not fit the 1200 recorded seconds' &&
+     has '-- tools/linux-shell-leg.sh --harness tools/test-one.sh --harness tools/test-two.sh' &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted linux:member:tools/test-one.sh linux:member:tools/test-two.sh' "$TMP/out"; then
+    report 0 'a plan over the shared limit names the reached harnesses as owed'
+  else report 1 'a plan over the shared limit names the reached harnesses as owed' "exit $rc; $(cat "$TMP/out")"; fi
+  FAKE_MANIFEST=$tf_manifest FAKE_LIST=$tf_list run "$linux_bin"
+  if [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
+     has 'so the harness tier does not run in this build' && has "no owed-run record for ${tf_head:0:8}"; then
+    report 0 'a build over the shared limit refuses before a test when no record covers the harnesses'
+  else report 1 'a build over the shared limit refuses before a test when no record covers the harnesses' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 3. With the record, the tests run here and the harnesses do not.
+  plant "$tf_repo" "$tf_head" "$tf_head^{tree}" "$tf_head" "owed-run record
+
+owed-run: v2 linux-shell head=$tf_head writer=leg:tuf-amd-linux exit=0 clean=yes os=Linux source=tuf-amd-linux:/r/tf1 targets=member:tools/test-one.sh,member:tools/test-two.sh"
+  OCANNL_TOOL_OWED_RUN_URL=$tf_repo FAKE_MANIFEST=$tf_manifest FAKE_LIST=$tf_list run "$linux_bin"
+  if [ "$rc" = 0 ] && has 'merge-build-check: passed' && [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 @test/operations/runtest-fixture_costly" ]; then
+    report 0 'a recorded leg lets a build over the shared limit run its tests alone'
+  else report 1 'a recorded leg lets a build over the shared limit run its tests alone' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 4. --all keeps the whole tier here whatever it costs.
+  FAKE_MANIFEST=$tf_manifest FAKE_LIST=$tf_list run "$linux_bin" --plan-merge --all
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out"; then
+    report 0 '--all is held to no shared limit'
+  else report 1 '--all is held to no shared limit' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 5. A whole tier (no harness reaches the script, and no alias covers it) is owed whole.
+  : >"$TMP/reach"
+  FAKE_MANIFEST=$tf_manifest FAKE_LIST=$tf_list run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && has 'the whole harness tier does not fit the 1200 recorded seconds' &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out"; then
+    report 0 'a whole harness tier over the shared limit is owed as linux:harnesses'
+  else report 1 'a whole harness tier over the shared limit is owed as linux:harnesses' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 6. Four members at once in list order, a member with no row at the default: the fifth waits for
+  #    the first lane to end, and the longest lane is the tier's. Longest first would be 150 s.
+  unweigh_fixture
+  printf 'tools/sub/a.sh\ttools/test-%s.sh\n' one two three no-row five >"$TMP/reach"
+  weigh_harnesses 'one 100 two 90 three 100 five 95'
+  FAKE_MANIFEST=$tf_manifest run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && has 'about 0 s of tests and 155 s of harnesses'; then
+    report 0 'harness seconds are those of four lanes filled in list order'
+  else report 1 'harness seconds are those of four lanes filled in list order' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 7. Where the base changed the manifest or added a member, no run on the head covers the
+  #    harnesses: they stay, and the tests are owed, but for a reached sweep-driver alias.
+  fixture tiers-fit-base-member
+  seed_members tools/test-two.sh tools/test-three.sh
+  first x.ml && printf '#!/bin/sh\n:\n' >"$R/tools/test-one.sh" && commit_on base
+  git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side && merge_side
+  printf '%s\ttools/test-one.sh\n' tools/sub/a.sh >"$TMP/reach"
+  weigh_harnesses 'one 600' && weigh_fixture 2401
+  FAKE_MANIFEST=$tf_manifest FAKE_LIST=$tf_list run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+     has 'so the tests are owed and not the harnesses' &&
+     has 'tests plan: narrow, over the 1200 recorded seconds it shares with the harnesses'; then
+    report 0 'a harness the base added stays, and the tests are owed'
+  else report 1 'a harness the base added stays, and the tests are owed' "exit $rc; $(cat "$TMP/out")"; fi
+
+  fixture tiers-fit-base-manifest
+  seed_members tools/test-one.sh tools/test-two.sh tools/test-three.sh
+  echo '# registers tools/test-one.sh' >>"$R/tools/test-harnesses.sh"
+  weigh_harnesses 'one 600' && weigh_fixture 2401 && commit_on base
+  git -C "$R" checkout -q side && last m.txt && last tools/sub/a.sh && commit_on side && merge_side
+  tf_head=$(git -C "$R" rev-parse 'HEAD^2')
+  printf '%s\n' '@test/operations/runtest-fixture_costly' '@test/operations/runtest-sweep_harness' >"$TMP/tf-sweep-list"
+  printf '%s\n' 'affected: tools/sub/a.sh: reached by sweep driver alias @test/operations/runtest-sweep_harness' >"$TMP/tf-named"
+  FAKE_MANIFEST=$tf_manifest FAKE_LIST=$TMP/tf-sweep-list FAKE_NAMED=$TMP/tf-named run "$linux_bin"
+  if [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] && has "no owed-run record for ${tf_head:0:8}"; then
+    report 0 'a build whose tests are owed refuses without their record'
+  else report 1 'a build whose tests are owed refuses without their record' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  plant "$tf_repo" "$tf_head" "$tf_head^{tree}" "$tf_head" "owed-run record
+
+$(run_line "$tf_head" 'build @runtest -j 4')"
+  mkdir -p "$TMP/tf-xdg/dune" "$TMP/tf-switch/.opam-switch" "$TMP/tf-switch/lib"
+  printf '(lang dune 3.20)\n' >"$TMP/tf-xdg/dune/config"
+  printf 'installed: ["dune.3.24.2"]\n' >"$TMP/tf-switch/.opam-switch/switch-state"
+  for tf_how in fresh cached; do
+    XDG_CONFIG_HOME=$TMP/tf-xdg OPAM_SWITCH_PREFIX=$TMP/tf-switch \
+      OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$TMP/tf-cache OCANNL_TOOL_OWED_RUN_URL=$tf_repo \
+      FAKE_MANIFEST=$tf_manifest FAKE_LIST=$TMP/tf-sweep-list FAKE_NAMED=$TMP/tf-named run "$linux_bin"
+    if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 @test/operations/runtest-sweep_harness
+shell --jobs 4 --affected --files m.txt tools/sub/a.sh" ] &&
+       { [ "$tf_how" = fresh ] || has 'tests reach: reused cached result'; }; then
+      report 0 "with the suite recorded, the harnesses and the sweep-driver alias run ($tf_how reach)"
+    else report 1 "with the suite recorded, the harnesses and the sweep-driver alias run ($tf_how reach)" \
+      "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  done
+  #    An alias covering a script no harness reaches stays too: the scope of the harnesses rests on it.
+  printf 'm.txt\ttools/test-one.sh\n' >"$TMP/reach"
+  printf '%s\n' '@test/operations/runtest-fixture_costly' '@test/operations/runtest-covers' >"$TMP/tf-cover-list"
+  printf '%s\n' 'affected: tools/sub/a.sh: named as a dependency by the rule of @test/operations/runtest-covers' >"$TMP/tf-cover-named"
+  OCANNL_TOOL_OWED_RUN_URL=$tf_repo FAKE_MANIFEST=$tf_manifest FAKE_LIST=$TMP/tf-cover-list \
+    FAKE_NAMED=$TMP/tf-cover-named run "$linux_bin"
+  if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 @test/operations/runtest-covers
+shell --jobs 4 --affected --files m.txt tools/sub/a.sh" ]; then
+    report 0 'an alias covering a script no harness reaches runs beside the harnesses'
+  else report 1 'an alias covering a script no harness reaches runs beside the harnesses' \
+    "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  printf '%s\ttools/test-one.sh\n' tools/sub/a.sh >"$TMP/reach"
+  #    What must stay does not fit either: no plan verdict, and no build.
+  weigh_harnesses 'one 1201'
+  FAKE_MANIFEST=$tf_manifest FAKE_LIST=$TMP/tf-sweep-list FAKE_NAMED=$TMP/tf-named run "$linux_bin" --plan-merge
+  if [ "$rc" = 1 ] && ! grep -q '^ship-pr-merge-plan:' "$TMP/out" && has 'what must run in this build does not fit'; then
+    report 0 'harnesses that must stay and do not fit alone refuse the merge'
+  else report 1 'harnesses that must stay and do not fit alone refuse the merge' "exit $rc; $(cat "$TMP/out")"; fi
+  : >"$TMP/reach"
+
+  # 8. Every row of the real table is a member of the real manifest, each once.
+  "$BASH" "$HERE/test-harnesses.sh" --list | sed -e 's|.*/||' -e 's/^test-//' -e 's/[.]sh$//' |
+    env LC_ALL=C sort >"$TMP/tf-members"
+  sed -n "/^HARNESS_SECONDS='\$/,/^'\$/p" "$HERE/merge-build-check.sh" | sed '1d;$d' |
+    awk '{ for (i = 1; i < NF; i += 2) print $i }' | env LC_ALL=C sort >"$TMP/tf-rows"
+  if [ -s "$TMP/tf-members" ] && [ -s "$TMP/tf-rows" ]; then
+    stale=$(env LC_ALL=C comm -23 "$TMP/tf-rows" "$TMP/tf-members"; uniq -d "$TMP/tf-members")
+  else stale='the manifest or the table could not be read'; fi
+  if [ -z "$stale" ]; then report 0 'every harness cost row names one manifest member'
+  else report 1 'every harness cost row names one manifest member' "$stale"; fi
+}
+harness_leg_run 'the tests and harness tiers share one limit of recorded seconds #tiers-fit' tiers_fit_leg
+
 finish
