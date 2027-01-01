@@ -52,6 +52,8 @@
 # about 320 s and 360 s at the measured 1.6 s and 1.8 s an alias, and a longer list is owed to
 # the PR's own recorded run. So is a list whose members cost over 3000 CPU seconds by CI's record
 # (TESTS_CPU_MAX): 172 aliases, a few of them minutes long, overran the bound (gh-ocannl-3194).
+# Where that list and the harnesses together are over TIERS_MAX recorded seconds, the harnesses are
+# owed to a Linux shell leg on the PR's head, and the plan says so first (gh-ocannl-3269).
 # With the two asks of `affected` a cross-cutting change costs (about
 # 50 s each in that sample), those tier totals are about 1060 s and 950 s BEFORE the owed-record
 # reads. Current prepush names its omitted train- aliases even before a wide-tier refusal;
@@ -71,7 +73,8 @@
 # minutes no CI job's cap goes past. A bound near a measured pass is what overran before: 1200 s
 # over a one-at-a-time shell group's 1167 s, at load 3.6 (gh-ocannl-1994). Re-measure when the
 # harness set or the per-alias cost grows: tools/merge-build-check.sh's header names the tiers,
-# and docs/agent-notes/build-and-test.md how each was timed.
+# and docs/agent-notes/build-and-test.md how each was timed. Its TIERS_MAX gives the tests and
+# harness tiers 1200 s of this bound between them, so it moves with `timeout` (gh-ocannl-3269).
 #
 # Plan. `plan tools/merge-build-check.sh --plan-merge` runs bare before the slot probe on every
 # candidate merge (lukstafi/ludics#1218, gh-ocannl-2358). It queries the tests tier and owed-run

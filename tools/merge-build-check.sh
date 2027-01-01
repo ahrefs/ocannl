@@ -192,6 +192,17 @@
 #            every manifest member in both `HEAD` and `HEAD^2`, and fail-closed fallbacks
 #            (one-parent HEAD, failed git read or head-path sort, quoted path, failed `ask_reach`,
 #            unreadable or empty `--list`, unmarked unreached script with no covering alias, or scoped exit 2).
+#            What the whole-manifest outlet leaves in the build, scoped or whole, is then held with
+#            the tests tier's list to one limit, TIERS_MAX recorded seconds for the two together
+#            (gh-ocannl-3269, fit_harness below). Over it the harnesses are OWED, before anything
+#            runs: `linux:member:MEMBER` for each member of a scoped tier, `linux:harnesses` for a
+#            whole one. They move and not the tests because their leg is minutes, where the tests'
+#            record is the full suite. Read where the tests list is (--plan --base REV,
+#            --plan-merge, the full build), never by bare --plan. Deliberately NOT held to it: --all;
+#            a whole tier whose manifest cannot be read; a merge
+#            whose base changed the harness manifest or added a member, which no run on the head
+#            covers (the plan says to bring the base in); and the whole set a scoped run refused at
+#            launch (exit 2) falls back to.
 #            When an unreached script leaves a whole-manifest merge `PENDING`, bare `--plan`
 #            keeps the Dune-free `PENDING` status and notes the conditional `linux:harnesses`
 #            need and `--all-harnesses` command.
@@ -403,13 +414,45 @@ TESTS_MAX=200
 # count hides the few members that take minutes, and 172 aliases overran the bound (gh-ocannl-3194).
 # Over the kept uncached batches of 100 to 301 aliases on tuf-amd-linux (16 threads), a list took
 # 0.8 to 1.0 times cost / TEST_JOBS seconds on an ordinarily loaded box, and 1.6 times at load 20
-# to 60. So 3000 is about 750 s, and 1215 s at that load, beside the 480 s the format and compile
-# tiers took on a loaded box. The harness tier is in no limit. A tests tier at this one leaves it
-# about 570 s of the 1800 s bound on an ordinarily loaded box, which holds every scoped tier but
-# the widest: a change of tools/test-run.sh is about 580 s of harnesses and staging#3286's 33
-# members about 670 s, so one that also fills the tests tier can still overrun (gh-ocannl-3250;
-# docs/agent-notes/build-and-test.md says what sets the harness tier's length).
+# to 60. So 3000 is about 750 s, and 1215 s at that load. TIERS_MAX holds what the harness tier
+# may add to it.
 TESTS_CPU_MAX=3000
+# The most seconds the tests and harness tiers may take together by their records: the 1800 s bound
+# of .github/ship-pr-merge-build less 600 s for the format, compile and traced-compile tiers, which
+# took 272 to 582 s in 41 of the 42 passing builds tuf-amd-linux kept from 2026-12-30 to 2027-01-01,
+# and 671 s in the last (gh-ocannl-3269). Either tier fits alone: a tests tier at TESTS_CPU_MAX is
+# 750 s, the whole manifest 1042 s.
+TIERS_MAX=1200
+# Each harness member's seconds: the median of its last five runs in the merge builds kept on
+# tuf-amd-linux on 2027-01-01, four at once on a shared box (CI's for one no build had run). A
+# member is keyed by its file name without `test-` and `.sh`, never by its path, which
+# tools/affected-tests.sh would read as a dependency. A member with no row counts as
+# HARNESS_DEFAULT, and one run with --only as the whole member. For the eight tiers of 14 members or
+# more run since the last split with at most five of them under --only, harness_seconds answered 0.84
+# to 1.21 times the seconds the tier took. One long member can miss by more: gh1253-cells ran from
+# 93 to 326 s. Refresh a row from the timings a passing build prints.
+HARNESS_DEFAULT=60
+HARNESS_SECONDS='
+harness-support 3  process-group 32  test-harnesses 198  real-dune-registrations 83
+harness-legs-alone 20  pin-revisions 2  test-run-stop 34  test-run-options 52
+test-run-aliases 89  test-run-prepush 118  test-run-digest 77  test-run-actions 79
+test-run-repeat 138  test-run-width 86  test-run-devices 90  test-run-cancel 77
+test-run-lifecycle 103  test-run-last 82  test-run-queued 81  test-run-roots 62
+test-run-subject 61  test-run-bisect 105  mutation-run 198  setup-ocaml-env 31
+windows-leg 0  windows-opam-cache 1  isolated-apt 1  ci-times 0  ci-durations 2
+ci-shard 10  action-durations 2  apt_fallback 5  ci_matrix 27  machine-verify 123
+merge-build-check-scope 29  merge-build-check-plan 27  merge-build-check-owed 47
+merge-build-check-linux 24  merge-build-check-loop 18  merge-build-check-compile 8
+owed-run-tty 3  leg-run-report 1  leg-plan 1  leg-fail-lines 0  merge-build-replay 4
+row-solver-diff 5  row-trace-compact 2  compare-bounded-outcomes 1  device-memory-load 11
+refusal-manifest-sync 2  switch-floors 5  gh1133-cells 1  gh1253-cells 135  gh834-cells 3
+check-box 30  box-gate 6  fmt-check 3  typecheck-scan-cases 38  ppx-output-diff 26
+draw-pins-diff 6  build-scratch-probe 11  codegen-corpus-diff 61  tuner-trace-parity 45
+promote 3  promotion-record 17  affected-tests-repository 160  affected-tests-harness 109
+affected-tests-sources 125  affected-tests-probe-controls 117  affected-tests-probe 262
+affected-tests-runner 137  affected-tests-reader 93  affected-tests-backends 60
+ci-failed-rules 2
+'
 
 # read_side SIDE FROM TO sets side_names (every path the diff names, both names of a rename, one per
 # line) and side_pairs (each rename as OLD<TAB>NEW, one per line). Status 1: git did not answer,
@@ -640,6 +683,70 @@ cover_tier() {
   narrowed ' beyond the aliases the tests tier runs'
 }
 
+# harness_seconds prints the seconds the harness tier takes to run the member commands on stdin, one
+# a line, by HARNESS_SECONDS: SHELL_JOBS at once, each started in turn when one ends, as
+# tools/test-harnesses.sh starts them, so one long member counts whole.
+harness_seconds() {
+  table=$HARNESS_SECONDS awk -v light="$HARNESS_DEFAULT" -v jobs="$SHELL_JOBS" '
+    BEGIN {
+      n = split(ENVIRON["table"], f)
+      for (i = 1; i < n; i += 2) seconds[f[i]] = f[i + 1]
+    }
+    NF == 0 { next }
+    {
+      member = $1
+      sub(/^.*\//, "", member); sub(/^test-/, "", member); sub(/[.]sh$/, "", member)
+      lane = 1
+      for (i = 2; i <= jobs; i++) if (busy[i] + 0 < busy[lane] + 0) lane = i
+      busy[lane] += (member in seconds) ? seconds[member] : light
+      if (busy[lane] > end) end = busy[lane]
+    }
+    END { print end + 0 }
+  '
+}
+
+# fit_harness holds the two settled tiers, $tests_dir/list and the harness selection, to TIERS_MAX
+# together (gh-ocannl-3269): over it, the harnesses leave this build and are OWED. `fit` says what
+# was counted, and `refit` is 1 when the selection moved. Status 1: the list's cost was not read, and
+# `tests` is unread.
+fit_harness() {
+  local members cost=0 tests_s harness_s line what
+  fit= refit=0
+  [ "$harness" = 1 ] && [ "$all" = 0 ] || return 0
+  if [ "$scoped" = 1 ]; then
+    members=$reach
+  else
+    members=$("${BASH:-bash}" "$root/tools/test-harnesses.sh" --list </dev/null) && [ -n "$members" ] || {
+      fit='not counted, as the harness manifest could not be read'
+      return 0
+    }
+  fi
+  if [ -s "$tests_dir/list" ]; then
+    cost=$("${BASH:-bash}" "$root/tools/ci-shard.sh" cost "$tests_dir/list" </dev/null) || cost=
+  fi
+  harness_s=$(harness_seconds <<<"$members") || harness_s=
+  case $cost/$harness_s in
+    /* | */ | *[!0-9/]*)
+      tests=unread tests_why='the recorded seconds of the tests and harness tiers were not read'
+      return 1 ;;
+  esac
+  tests_s=$(((cost + TEST_JOBS - 1) / TEST_JOBS))
+  fit="about $tests_s s of tests and $harness_s s of harnesses by their records, of the $TIERS_MAX s both have"
+  [ $((tests_s + harness_s)) -gt "$TIERS_MAX" ] || return 0
+  head_manifest_covers_merged "$members" || {
+    fit+='; that does not fit, and no run on the head covers these harnesses, so they stay here: bring the base into the head'
+    return 0
+  }
+  what='the whole harness tier does'
+  if [ "$scoped" = 1 ]; then
+    what='the harnesses the change reaches do'
+    while IFS= read -r line; do [ -z "$line" ] || harness_owed_members+=("${line%% *}"); done <<<"$members"
+  fi
+  harness=0 scoped=0 harness_owed=1 refit=1
+  why="$what not fit the $TIERS_MAX recorded seconds this build has for the tests and harness tiers together"
+  harness_owed_why="$why, so the harness tier does not run in this build"
+}
+
 # select_tiers sets `harness` (1 = run the harness tier), `harness_owed` (1 = whole manifest
 # reached and owed as `linux:harnesses` instead of running in-build), `why`, `script_line`
 # (whether the head side changed a script, which tools/merge-build-replay.py's shell-tier set
@@ -648,7 +755,7 @@ cover_tier() {
 # when `scripts` cannot establish sweep-driver reach. A failed sort retains the paths and sets only
 # `linux_scope_err`.
 select_tiers() {
-  harness=1 scoped=0 pending=0 whole_manifest_reached=0 pending_whole_manifest=0 harness_owed=0 harness_owed_why= scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
+  harness=1 scoped=0 pending=0 whole_manifest_reached=0 pending_whole_manifest=0 harness_owed=0 harness_owed_why= harness_owed_members=() scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
   traced_compile=0 traced_why=
   linux_harness_members=() linux_harness_all=0 linux_scope_err= shell_paths_err=
   local head_names= base_pairs p old new other n=0 rc=0 hit= matched_glob= traced_hit= unread_why= side_err=
@@ -1254,7 +1361,12 @@ show_tiers() {
 
 show_harness() {
   if [ "$harness_owed" = 1 ]; then
-    echo "$me: harness tier: OWED (linux:harnesses) -- $why"
+    if [ ${#harness_owed_members[@]} -gt 0 ]; then
+      echo "$me: harness tier: OWED (linux:member:MEMBER for each below) -- $why"
+      printf "$me:   %s\n" "${harness_owed_members[@]}"
+    else
+      echo "$me: harness tier: OWED (linux:harnesses) -- $why"
+    fi
   elif [ "$pending" = 1 ]; then
     echo "$me: harness tier: PENDING -- $why"
   elif [ "$harness" = 1 ]; then
@@ -1269,11 +1381,11 @@ EOF
   fi
 }
 
-# show_cover WAS_PENDING prints what cover_tier settled of a PENDING tier: each covered script
-# with the alias naming it, then the selection.
+# show_cover WAS_PENDING REFIT prints what cover_tier settled of a PENDING tier, each covered script
+# with the alias naming it, then the selection where that or fit_harness changed it.
 show_cover() {
   local s a
-  [ "$1" = 1 ] || return 0
+  [ "$1$2" != 00 ] || return 0
   while IFS=$'\t' read -r s a; do
     [ -z "$s" ] || echo "$me: harness tier: $s is named as a dependency by $a, which the tests tier runs"
   done <<EOF
@@ -1448,7 +1560,8 @@ reach_cache_store() {
 }
 
 # apply_harness_owed_need adds `linux:harnesses` (and `--all-harnesses` in `linux_leg_args`)
-# when `harness_owed=1` (whole harness manifest reached, gh-ocannl-2587). Kept outside the
+# when `harness_owed=1` (whole harness manifest reached, gh-ocannl-2587), or `linux:member:MEMBER`
+# for each of `harness_owed_members` (a scoped tier fit_harness moved out). Kept outside the
 # reach cache so `--all` (which sets `harness_owed=0`) and non-`--all` runs share cached Dune
 # reach safely. Upgrades any partial `linux:member:*` / `--harness MEMBER` entries from
 # `linux_shell_needs` into the single `linux:harnesses` / `--all-harnesses` target while
@@ -1457,6 +1570,14 @@ apply_harness_owed_need() {
   local n has_lh=0 skip_next=0 tok
   local filtered=() kept_args=()
   [ "$harness_owed" = 1 ] || return 0
+  if [ ${#harness_owed_members[@]} -gt 0 ]; then
+    for n in "${harness_owed_members[@]}"; do
+      case " ${needs[*]-} " in *' linux:harnesses '* | *" linux:member:$n "*) continue ;; esac
+      needs+=("linux:member:$n")
+      linux_leg_args+="${linux_leg_args:+ }--harness $n"
+    done
+    return 0
+  fi
   for n in ${needs[@]+"${needs[@]}"}; do
     case $n in
       linux:harnesses)
@@ -2117,7 +2238,9 @@ merged_plan() (
   if ! read_tests; then die_plan "tests tier unreadable: $tests_why"; fi
   was_pending=$pending
   cover_tier
-  show_cover "$was_pending"
+  fit_harness || die_plan "tests tier unreadable: $tests_why"
+  show_cover "$was_pending" "$refit"
+  [ -z "$fit" ] || echo "$me: tests and harness tiers: $fit"
   apply_harness_owed_need
   [ "$reach_reused" = 0 ] || echo "$me: tests plan: reused cached reach"
   case $tests_verdict/$tests/$tests_incomplete in
@@ -2243,7 +2366,10 @@ started=$SECONDS
 read_tests || finish_tier tests "$started" "$tests_why"
 was_pending=$pending
 cover_tier
+fit_harness || finish_tier tests "$started" "$tests_why"
 apply_harness_owed_need
+# Held for the summary: a PR that adds a test counts more here than the base alone does.
+[ -z "$fit" ] || timing_rows+=("$me: tests and harness tiers: $fit")
 [ "$reach_reused" = 0 ] || timing_rows+=("$me: tests reach: reused cached result")
 show_affected_reason comment-only
 if [ ${#needs[@]} -gt 0 ]; then
@@ -2283,7 +2409,7 @@ elif [ "$tests" = list ]; then
   echo "$me: tests tier: the change reaches no per-test alias"
 fi
 finish_tier tests "$started"
-show_cover "$was_pending"
+show_cover "$was_pending" "$refit"
 if [ "$harness" = 1 ]; then
   started=$SECONDS
   timing_file=$tests_dir/harness-timings
@@ -2292,7 +2418,7 @@ if [ "$harness" = 1 ]; then
     OCANNL_TOOL_HARNESS_TIMINGS_FILE=$timing_file \
       tools/test-harnesses.sh --jobs "$SHELL_JOBS" --affected --files "${asked[@]}" </dev/null || rc=$?
     if [ "$rc" = 2 ]; then
-      # Every refusal comes before a member starts, so the whole tier still fits the bound.
+      # Every refusal comes before a member starts, so no member's time is spent twice.
       echo "$me: harness tier: the scoped run was refused (exit 2), no member run; running the whole tier"
       scoped=0 rc=0
     fi
