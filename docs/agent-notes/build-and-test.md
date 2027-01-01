@@ -1474,7 +1474,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   manifest order) must fit the other 1200 (`TIERS_MAX`, all in `tools/merge-build-check.sh`,
   gh-ocannl-3269). Over that the harnesses do not run there: `--plan --base origin/master` prints
   both figures and names each reached member as an owed `linux:member:` need, with the
-  `tools/linux-shell-leg.sh` command that records it. So a full tests tier (750 s) leaves room for
+  `tools/linux-shell-leg.sh` command that records it. Where the base changed the harness manifest,
+  no run on the head covers them, and the plan owes the suite (`runtest`) instead, keeping only the
+  tests the harness scope needs. So a full tests tier (750 s) leaves room for
   450 s of harnesses, and a change of `tools/test-run.sh` (about 620 s) for 2320 CPU seconds of
   tests. So split a member when it is what a common change waits
   for, and otherwise cut work. A file one or two legs read is declared for them
