@@ -2170,9 +2170,8 @@ admit_owed_needs() {
   fi
   if [ ${#record_needs[@]} -gt 0 ]; then
     record_checked=1
-    exec 3>"$tests_dir/owed" || return 1
-    check_record "${record_needs[@]}" >&3 2>&3 </dev/null || record_rc=$?
-    exec 3>&-
+    # Only a failed open reaches the `return`: the group itself always ends in success.
+    { check_record "${record_needs[@]}" || record_rc=$?; } >"$tests_dir/owed" 2>&1 </dev/null || return 1
   fi
   return 0
 }

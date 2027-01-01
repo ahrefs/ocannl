@@ -724,6 +724,23 @@ leg12() {
     report 0 "--out with --base-corpus keeps head.status and corpus.diff"
   else report 1 "--out with --base-corpus keeps head.status and corpus.diff" "$(ls "$TMP/reused12" | tr '\n' ' ')"
   fi
+  # The head's builds, which follow the kept base's validation, keep a descriptor 3 the caller
+  # holds: it may be a fleet slot's lock (gh-ocannl-3243).
+  mkdir -p "$TMP/held12"
+  cat >"$TMP/held12/dune" <<EOF
+#!/bin/sh
+echo build >>"$TMP/held12/ran"
+echo build >&3
+exec "$(command -v dune)" "\$@"
+EOF
+  chmod +x "$TMP/held12/dune"
+  OCANNL_BACKEND=cc PATH=$TMP/held12:$PATH run --base-corpus "$TMP/kept12" base base 3>"$TMP/held12/fd3"
+  expect_rc "reuse under a caller's descriptor 3" 0
+  if [ -s "$TMP/held12/ran" ] && cmp -s "$TMP/held12/ran" "$TMP/held12/fd3"; then
+    report 0 "every build of the head keeps the caller's descriptor 3"
+  else report 1 "every build of the head keeps the caller's descriptor 3" \
+    "ran: $(tr '\n' ' ' <"$TMP/held12/ran"); on 3: $(tr '\n' ' ' <"$TMP/held12/fd3")"
+  fi
   # Reuse against a different head (base itself -> exit 0) with the two unconditionally overwritten
   # build settings varied in caller env.
   OCANNL_BACKEND=cc OCANNL_AUTOTUNE_SEARCH=true OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY=false run --base-corpus "$TMP/kept12" base base

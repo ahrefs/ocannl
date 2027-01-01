@@ -15,7 +15,7 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 #
-# Groups: #credentials (79, 90), #bisect (82, 121), #harness (86, 105), #hermetic (70).
+# Groups: #credentials (79, 90), #descriptors (133), #bisect (82, 121), #harness (86, 105), #hermetic (70).
 # affected-reads: tools/action-durations.py tools/dune_trace_csexp.py
 # affected-reads: tools/test-affected-tests.sh --only '^105:'
 #
@@ -30,6 +30,9 @@
 #      tools/dune-quiet.sh, run directly, scrubs on its own. The scrub text
 #      itself fails closed, under sh, bash and dash where installed: an
 #      unrunnable env and a deny-listed non-identifier refuse.
+# 133. tools/dune-quiet.sh hands dune the descriptors it inherited, 3 among
+#      them (gh-ocannl-3243), and still filters stderr alone. A counted skip
+#      under --subject-rev, which stages no dune-quiet.sh.
 #  90. the runner's own OCANNL_TOOL_TESTRUN_BG, _RD and _OWN reach no dune: a
 #      run, a probed GPU run under a slot, a probed repeat's iterations.
 #  82 sits just before leg 70: `bisect` (gh-ocannl-1225), over fixture
@@ -385,6 +388,41 @@ else
 fi
 }
 harness_leg_run '79: credentials never reach dune #credentials' leg_79
+
+# A caller's descriptor may hold a fleet slot's lock, which the slot reads as free once the wrapper
+# dies if dune was started without it.
+leg_133() {
+  local rc detail fd_bin=$TMP/quiet-fd quiet=$HERE/dune-quiet.sh
+  local label="dune-quiet.sh hands dune the caller's descriptors 3 and 4, and no copy of its stdout"
+  local filter_label="dune-quiet.sh filters stderr alone and keeps dune's exit status"
+  if [ -n "$subject_rev" ]; then
+    skip "$label" "--subject-rev stages no dune-quiet.sh of that revision"
+    skip "$filter_label" "--subject-rev stages no dune-quiet.sh of that revision"
+    return
+  fi
+  mkdir -p "$fd_bin"
+  cat >"$fd_bin/dune" <<'EOF'
+#!/bin/sh
+echo three >&3
+echo four >&4
+if (: >&5) 2>/dev/null; then echo 'descriptor 5 is open' >&3; fi
+echo "args: $*"
+echo 'Warning: corrupt .drectve at end of def file'
+echo 'Warning: corrupt .drectve at end of def file' >&2
+echo 'a real error' >&2
+exit 7
+EOF
+  chmod +x "$fd_bin/dune"
+  rc=0
+  PATH=$fd_bin:$PATH bash "$quiet" build '@a b' >"$fd_bin/out" 2>"$fd_bin/err" 3>"$fd_bin/fd3" 4>"$fd_bin/fd4" 5>&- || rc=$?
+  detail="exit $rc; 3: $(cat "$fd_bin/fd3"); 4: $(cat "$fd_bin/fd4"); stdout: $(cat "$fd_bin/out"); stderr: $(cat "$fd_bin/err")"
+  if [ "$(cat "$fd_bin/fd3")" = three ] && [ "$(cat "$fd_bin/fd4")" = four ]; then report 0 "$label"
+  else report 1 "$label" "$detail"; fi
+  if [ "$rc" = 7 ] && [ "$(cat "$fd_bin/err")" = 'a real error' ] && [ "$(cat "$fd_bin/out")" = "args: build @a b
+Warning: corrupt .drectve at end of def file" ]; then report 0 "$filter_label"
+  else report 1 "$filter_label" "$detail"; fi
+}
+harness_leg_run '133: dune-quiet.sh keeps the inherited descriptors #descriptors' leg_133
 
 # ---------------------------------------------------------------------------
 # Leg 90: the runner's own variables never reach dune (gh-ocannl-1448)
