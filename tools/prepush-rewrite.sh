@@ -102,7 +102,9 @@ prepush_rewrite() {
     pp_rc=0
     bash "$runner_root/tools/test-run.sh" affected --for-prepush "$@" "${pp_since[@]}" >"$pp_dir/affected" 2>"$pp_dir/affected.err" ||
       pp_rc=$?
-    cat "$pp_dir/affected.err" >&2
+    # A caller reads the verdicts off this stderr (tools/merge-build-check.sh): were the default
+    # list's lost and the first tier's `ok` printed, a CROSS-CUTTING change would read as narrow.
+    cat "$pp_dir/affected.err" >&2 || die "prepush: could not pass on what $pp_asked printed; nothing run"
     case $pp_rc in
       0 | 3) ;;
       *) die "prepush: $pp_asked exited $pp_rc (above); nothing run" ;;

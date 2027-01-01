@@ -546,6 +546,25 @@ both|3|$TMP/pp-or-both-verdict|$TMP/pp-or-first-verdict|2|one|cross-cutting,inco
 narrow|0|$pp_tier_full_err|$TMP/pp-or-first-verdict|0|both|cross-cutting ok|first
 wide|0|$pp_tier_full_err|$pp_tier_full_err|2|both|cross-cutting cross-cutting|
 CASES
+  # The copy of the default list's stderr fails, before a first tier that would answer `ok`.
+  mkdir -p "$TMP/pp-or-bin"
+  cat >"$TMP/pp-or-bin/cat" <<STUB
+#!/bin/sh
+case \$1 in
+  */affected.err) [ -e "$TMP/pp-or-cut" ] || { : >"$TMP/pp-or-cut"; exit 1; } ;;
+esac
+exec $(command -v cat) "\$@"
+STUB
+  chmod +x "$TMP/pp-or-bin/cat"
+  rm -f "$TMP/pp-or-cut"
+  : >"$TMP/pp-or-tier-lost.affected"
+  PATH=$TMP/pp-or-bin:$PATH PP_AFFECTED_CALLS=$TMP/pp-or-tier-lost.affected PP_AFFECTED_OUT=$pp_out PP_AFFECTED_ERR=$pp_tier_full_err \
+    PP_TIER_OUT=$TMP/pp-or-first-list PP_TIER_ERR=$TMP/pp-or-first-verdict TMPDIR=$pp_tmp \
+    argv_probe pp-or-tier-lost prepush --since base --list --or-first-tier
+  [ -e "$TMP/pp-or-cut" ] && [ "$argv_rc" = 2 ] && [ -z "$argv_out" ] && [ -z "$argv_calls" ] &&
+    [ "$(cat "$TMP/pp-or-tier-lost.affected")" = "$one" ] && ! grep -q '^affected: verdict=' <<<"$argv_err" &&
+    grep -qF 'could not pass on what affected --since base printed' <<<"$argv_err" && [ -z "$(pp_left)" ] ||
+    pp_or_detail="lost: exit $argv_rc; affected=$(cat "$TMP/pp-or-tier-lost.affected"); $argv_out; $argv_err"
 }
 pp_or_tier_check
 if [ -z "$pp_or_detail" ]; then report 0 "prepush --list --or-first-tier: one default query answers the list or its first tier";
