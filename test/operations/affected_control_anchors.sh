@@ -48,6 +48,8 @@ y' HEAD
   hashed='x
 # y'
   run_affected_mutant 'a hash in a value' 'once' "$hashed" HEAD
+  key=once
+  run_affected_mutant 'a sign after a variable' "$key" "$key=value" HEAD
   probe_edit 's/a/b/' && X=1 run_affected_mutant "$label" "$part"' anchor' '' --files "$elsewhere"
   X='two words' Y=$(touch "$TMP/ran") run_affected_mutant 'behind assignments' 'once' 'x' HEAD
   X=1 \
@@ -67,7 +69,7 @@ y' HEAD
 fi
 MEMBER
 verdict 'every recognised form is read' 0 <<'WANT'
-affected-control-anchors: 11 control calls read, 0 bad
+affected-control-anchors: 12 control calls read, 0 bad
 WANT
 
 cat >"$member" <<'MEMBER'
@@ -206,6 +208,16 @@ printf '%s\n' 'leg() {' "  run_affected_mutant 'marked' 'gone' 'x' HEAD # anchor
 verdict 'the marker holds in a wrapper alone' 2 <<'WANT'
 affected-control-anchors: tools/test-affected-tests-forms.sh:2: marked as a wrapper's own call, and in none
 WANT
+
+echo "run_affected_mutant 'sound' 'once' 'x' HEAD" >"$member"
+second=$tmp/test-affected-tests-probe-common.sh
+echo "run_affected_mutant 'stale' 'gone' 'x' HEAD" >"$second"
+verdict 'every member is read, whatever its name ends in' 1 <<'WANT'
+BAD  tools/test-affected-tests-probe-common.sh:1: run_affected_mutant 'stale'
+     expected one match for [gone], got 0
+affected-control-anchors: 2 control calls read, 1 bad
+WANT
+rm "$second"
 
 echo "run_affected_mutant 'shared' 'gone' 'x' HEAD" >"$common"
 verdict 'the shared file holds wrappers alone' 2 <<'WANT'

@@ -11,7 +11,8 @@
 #
 # A control it misses is still caught when its leg runs, by the same check.
 #
-# Recognised forms (closed), in the members beside this file:
+# Recognised forms (closed), in the members beside this file, which are every
+# test-affected-tests-*.sh but the shared test-affected-tests-common.sh:
 #   - A call: run_affected_mutant or a wrapper's name, then LABEL FROM TO, then any of
 #     --edit FROM TO (not to a wrapper), --noop-refuses X, --cwd X, --stops X. It may
 #     follow anything on its line, unless that line starts with `#`; its words are
@@ -97,7 +98,7 @@ sub value {
     my ($name, @mentions) = $p->[1];
     pos($$_) = 0 for $t, $code;
     push @mentions, $-[0] while $$code =~ /(?<![\w\$])(?<!\$\{)$name(?!\w)|\$\{$name:?=/g;
-    my $sets = () = $$t =~ /(?<!\w)$name\+?=/g;
+    my $sets = () = $$t =~ /(?<![\w\$])(?<!\$\{)$name\+?=|\$\{$name:?=/g;
     return unless @mentions == 1 && $sets == 1 && $mentions[0] < $at;
     my $line = 1 + rindex $$t, "\n", $mentions[0];
     return if substr($$t, 0, $line) =~ /\\\n\z/;
@@ -137,8 +138,9 @@ my $me = "affected-control-anchors";
 my ($read, $bad) = (0, 0);
 eval {
   my $subject = slurp("${here}affected-tests.sh");
-  my $common = slurp("${here}test-affected-tests-common.sh");
-  for my $path (grep { !/-common\.sh\z/ } sort glob "'${here}test-affected-tests-*.sh'") {
+  my $shared = "${here}test-affected-tests-common.sh";
+  my $common = slurp($shared);
+  for my $path (grep { $_ ne $shared } sort glob "'${here}test-affected-tests-*.sh'") {
     my $member = slurp($path);
     my $code = code($member);
     (my $shown = $path) =~ s{.*/}{tools/};
