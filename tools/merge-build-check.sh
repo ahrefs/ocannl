@@ -3,6 +3,7 @@
 # which runs it at the root of the PR head merged with master's tip, before the merge call.
 # Run it by hand the same way, at the root of a checkout whose HEAD is a merge you built.
 # Usage: tools/merge-build-check.sh [--plan [--base REV] | --plan-merge] [--all] | --compile-only
+#        tools/merge-build-check.sh --harness-table [LOG...]
 #
 # HEAD is read as the merge to judge: first parent the base, second parent the PR head (the
 # order `git merge` and ship-pr's `commit-tree -p <base tip> -p <head>` give). Five tiers, run in
@@ -288,6 +289,16 @@
 # a moved-base refresh (ship-pr re-runs `plan` before `recheck`, advisory on no-verdict fallback).
 # Cannot be combined with `--plan`, `--plan-merge`, `--base` or `--all` (exit 2).
 #
+# --harness-table builds nothing and prints the rows of HARNESS_SECONDS anew, to paste over the old
+# ones: each manifest member's median over its last five whole runs, newest log file first. A member
+# no log ran whole keeps its row, or stays without one, and stderr names it. It reads the LOGs named,
+# or else each `build.log` ship-pr kept on this box (under its state directory's `merge-builds/logs`)
+# that has a line `merge-build-check: harness tier passed in Ns`. The one form it reads is the end of
+# a passing build's output, as finish_run writes it: `merge-build-check: passed`, then only
+# `merge-build-check: ` lines, the last of them that harness tier line, then to the end of the file
+# one or more `HARNESS MEMBER [--only 'ERE'] finished in Ns (exit 0)` lines. A log read that ends in
+# anything else is refused (exit 2), with no row printed. Timings of `--only` runs are not used.
+#
 # Test-reach cache (gh-ocannl-2488): successful `read_tests` answers (the test alias list, verdict,
 # owed flags/reasons, training/Linux reach needs, sweep-driver aliases, display reason lines, and literal-
 # dependency coverage lines) may be reused across `--plan --base`, `--plan-merge` and full merge
@@ -349,8 +360,18 @@ caller_pwd=$(pwd -P) || exit 2
 self_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
 root=$(CDPATH= cd -- "$self_dir/.." && pwd) || exit 2
 me=merge-build-check
-plan=0 all=0 plan_base= plan_merge=0 compile_only=0
-while [ $# -gt 0 ]; do
+plan=0 all=0 plan_base= plan_merge=0 compile_only=0 harness_table=0
+if [ "${1:-}" = --harness-table ]; then
+  harness_table=1
+  shift
+  for arg do
+    [ -f "$arg" ] && [ -r "$arg" ] && [ -s "$arg" ] || {
+      echo "$me: --harness-table: no log file '$arg', or an empty one" >&2
+      exit 2
+    }
+  done
+fi
+while [ "$harness_table" = 0 ] && [ $# -gt 0 ]; do
   case $1 in
     --plan) plan=1 ;;
     --plan-merge) plan_merge=1 ;;
@@ -423,37 +444,37 @@ TESTS_CPU_MAX=3000
 # of .github/ship-pr-merge-build less 600 s for the format, compile and traced-compile tiers, which
 # took 272 to 582 s in 41 of the 42 passing builds tuf-amd-linux kept from 2026-12-30 to 2027-01-01,
 # and 671 s in the last (gh-ocannl-3269). Either tier fits alone: a tests tier at TESTS_CPU_MAX is
-# 750 s, the whole manifest 1042 s.
+# 750 s, the whole manifest 970 s.
 TIERS_MAX=1200
-# Each harness member's seconds: the median of its last five runs in the merge builds kept on
-# tuf-amd-linux on 2027-01-01, four at once on a shared box (CI's for one no build had run). A
-# member is keyed by its file name without `test-` and `.sh`, never by its path, which
-# tools/affected-tests.sh would read as a dependency. A member with no row counts as
-# HARNESS_DEFAULT, and one run with --only as the whole member. For the eight tiers of 14 members or
-# more run since the last split with at most five of them under --only, harness_seconds answered 0.84
-# to 1.21 times the seconds the tier took. One long member can miss by more: gh1253-cells ran from
-# 93 to 326 s. Refresh a row from the timings a passing build prints.
+# Each harness member's seconds, as `tools/merge-build-check.sh --harness-table` prints them: the
+# median of its last five whole runs in the merge builds kept on tuf-amd-linux on 2027-01-01, four at
+# once on a shared box (CI's for one no build had run). A member is keyed by its file name without
+# `test-` and `.sh`, never by its path, which tools/affected-tests.sh would read as a dependency. A
+# member with no row counts as HARNESS_DEFAULT. A run of some of its legs (`--only`) counts as half
+# the member, rounded up: it took 26% of the row on average in the seven tiers of 14 members or more
+# since gh-ocannl-3283 made three members faster, and only members under 40 s took much over half.
+# For those tiers, whose logs are among the ones the rows come from, harness_seconds answers 0.92 to
+# 1.11 times the seconds the tier took, and 0.95 to 1.29 with --only runs counted whole. One long
+# member can miss by more: gh1253-cells ran from 93 to 326 s.
 HARNESS_DEFAULT=60
 HARNESS_SECONDS='
-harness-support 3  process-group 32  test-harnesses 198  real-dune-registrations 83
-harness-legs-alone 20  pin-revisions 2  test-run-stop 34  test-run-options 52
-test-run-aliases 89  test-run-prepush 118  test-run-digest 77  test-run-actions 79
-test-run-repeat 138  test-run-width 86  test-run-devices 90  test-run-cancel 77
-test-run-lifecycle 103  test-run-last 82  test-run-queued 81  test-run-roots 62
-test-run-subject 61  test-run-bisect 105  mutation-run 198  setup-ocaml-env 31
-windows-leg 0  windows-opam-cache 1  isolated-apt 1  ci-times 0  ci-durations 2
+harness-support 3  process-group 32  test-harnesses 197  real-dune-registrations 83
+harness-legs-alone 20  pin-revisions 2  test-run-stop 34  test-run-options 52  test-run-aliases 89
+test-run-prepush 111  test-run-digest 77  test-run-actions 79  test-run-repeat 138
+test-run-width 91  test-run-devices 89  test-run-cancel 77  test-run-lifecycle 145  test-run-last 82
+test-run-queued 81  test-run-roots 62  test-run-subject 61  test-run-bisect 104  mutation-run 198
+setup-ocaml-env 31  windows-leg 0  windows-opam-cache 1  isolated-apt 1  ci-times 0  ci-durations 2
 ci-shard 10  action-durations 2  apt_fallback 5  ci_matrix 27  machine-verify 123
 merge-build-check-scope 29  merge-build-check-plan 27  merge-build-check-owed 47
-merge-build-check-linux 24  merge-build-check-loop 18  merge-build-check-compile 8
-owed-run-tty 3  leg-run-report 1  leg-plan 1  leg-fail-lines 0  merge-build-replay 4
-row-solver-diff 5  row-trace-compact 2  compare-bounded-outcomes 1  device-memory-load 11
-refusal-manifest-sync 2  switch-floors 5  gh1133-cells 1  gh1253-cells 135  gh834-cells 3
-check-box 30  box-gate 6  fmt-check 3  typecheck-scan-cases 38  ppx-output-diff 26
-draw-pins-diff 6  build-scratch-probe 11  codegen-corpus-diff 61  tuner-trace-parity 45
-promote 3  promotion-record 17  affected-tests-repository 160  affected-tests-harness 109
-affected-tests-sources 125  affected-tests-probe-controls 117  affected-tests-probe 262
-affected-tests-runner 137  affected-tests-reader 93  affected-tests-backends 60
-ci-failed-rules 2
+merge-build-check-linux 27  merge-build-check-loop 18  merge-build-check-compile 8  owed-run-tty 3
+leg-run-report 1  leg-plan 1  leg-fail-lines 0  merge-build-replay 4  row-solver-diff 5
+row-trace-compact 2  compare-bounded-outcomes 1  device-memory-load 11  refusal-manifest-sync 2
+switch-floors 5  gh1133-cells 1  gh1253-cells 135  gh834-cells 3  check-box 30  box-gate 6
+fmt-check 3  typecheck-scan-cases 38  ppx-output-diff 26  draw-pins-diff 6  build-scratch-probe 11
+codegen-corpus-diff 61  tuner-trace-parity 45  promote 3  promotion-record 16
+affected-tests-repository 12  affected-tests-harness 77  affected-tests-sources 9
+affected-tests-probe-controls 117  affected-tests-probe 262  affected-tests-runner 132
+affected-tests-reader 93  affected-tests-backends 60  ci-failed-rules 2
 '
 
 # read_side SIDE FROM TO sets side_names (every path the diff names, both names of a rename, one per
@@ -685,26 +706,111 @@ cover_tier() {
   narrowed ' beyond the aliases the tests tier runs'
 }
 
+# The key HARNESS_SECONDS gives a member, from its path.
+HARNESS_KEY='function key(path) {
+  sub(/^.*\//, "", path); sub(/^test-/, "", path); sub(/[.]sh$/, "", path)
+  return path
+}'
+
 # harness_seconds prints the seconds the harness tier takes to run the member commands on stdin, one
-# a line, by HARNESS_SECONDS: SHELL_JOBS at once, each started in turn when one ends, as
+# a line, by HARNESS_SECONDS, half of it under --only: SHELL_JOBS at once, each started in turn when one ends, as
 # tools/test-harnesses.sh starts them, so one long member counts whole.
 harness_seconds() {
-  table=$HARNESS_SECONDS awk -v light="$HARNESS_DEFAULT" -v jobs="$SHELL_JOBS" '
+  table=$HARNESS_SECONDS awk -v light="$HARNESS_DEFAULT" -v jobs="$SHELL_JOBS" "$HARNESS_KEY"'
     BEGIN {
       n = split(ENVIRON["table"], f)
       for (i = 1; i < n; i += 2) seconds[f[i]] = f[i + 1]
     }
     NF == 0 { next }
     {
-      member = $1
-      sub(/^.*\//, "", member); sub(/^test-/, "", member); sub(/[.]sh$/, "", member)
+      member = key($1)
+      cost = (member in seconds) ? seconds[member] : light
+      if ($2 == "--only") cost = int((cost + 1) / 2)
       lane = 1
       for (i = 2; i <= jobs; i++) if (busy[i] + 0 < busy[lane] + 0) lane = i
-      busy[lane] += (member in seconds) ? seconds[member] : light
+      busy[lane] += cost
       if (busy[lane] > end) end = busy[lane]
     }
     END { print end + 0 }
   '
+}
+
+# print_harness_table [LOG...] answers --harness-table (the header has the log's form).
+print_harness_table() {
+  local kept log members logs=() newest=()
+  members=$("${BASH:-bash}" "$root/tools/test-harnesses.sh" --list </dev/null) && [ -n "$members" ] || {
+    echo "$me: --harness-table: the harness manifest could not be read" >&2
+    return 1
+  }
+  if [ $# = 0 ]; then
+    kept=${SHIP_PR_STATE_DIR:-${XDG_STATE_HOME:-${HOME:-}/.local/state}/ship-pr}/merge-builds/logs
+    while IFS= read -r log; do logs+=("$log"); done < <(
+      find "$kept" -name build.log -type f \
+        -exec grep -lE "^$me: harness tier passed in [0-9]+s\$" {} + </dev/null)
+    [ ${#logs[@]} -gt 0 ] || { echo "$me: --harness-table: no log under $kept timed a harness tier" >&2; return 1; }
+    set -- "${logs[@]}"
+  fi
+  while IFS= read -r log; do
+    # awk takes a relative operand with a `=` in it for an assignment.
+    case $log in /*) ;; *) log=./$log ;; esac
+    newest+=("$log")
+  done < <(ls -t -- "$@")
+  [ ${#newest[@]} = $# ] || { echo "$me: --harness-table: the logs could not be ordered by time" >&2; return 1; }
+  members=$members table=$HARNESS_SECONDS env LC_ALL=C awk -v me="$me" "$HARNESS_KEY"'
+    # Only the closing block is taken: a harness may have printed one like it.
+    function end_log(    i) {
+      if (log_name == "") return
+      if (state == 2 && n > 0) {
+        for (i = 1; i <= n; i++)
+          if (member_of[i] != "" && runs[member_of[i]]++ < 5)
+            times[member_of[i]] = times[member_of[i]] " " seconds_of[i]
+        return
+      }
+      printf "%s: --harness-table: %s does not end in the timings of a passing merge build\n", me, log_name >"/dev/stderr"
+      refused = 1
+    }
+    # The higher of the two middle ones where the count is even.
+    function median(member,    v, n, i, j, t) {
+      n = split(times[member], v)
+      for (i = 2; i <= n; i++)
+        for (j = i; j > 1 && v[j] + 0 < v[j - 1] + 0; j--) { t = v[j]; v[j] = v[j - 1]; v[j - 1] = t }
+      return v[int(n / 2) + 1] + 0
+    }
+    # state: 1 after the `passed` line, 2 after the harness tier line, 0 outside the closing block.
+    FNR == 1 { end_log(); log_name = FILENAME; state = n = 0 }
+    $0 == me ": passed" { state = 1; n = 0; next }
+    state == 0 { next }
+    state == 1 && index($0, me ": ") == 1 {
+      if ($0 ~ /: harness tier passed in [0-9]+s$/) state = 2
+      next
+    }
+    state == 2 && /^HARNESS [^ ]+ (--only .* )?finished in [0-9]+s [(]exit 0[)]$/ {
+      n++
+      member_of[n] = ($3 == "--only") ? "" : key($2)
+      seconds_of[n] = $5 + 0
+      next
+    }
+    { state = 0 }
+    END {
+      end_log()
+      if (refused) exit 2
+      n = split(ENVIRON["table"], f)
+      for (i = 1; i < n; i += 2) old[f[i]] = f[i + 1]
+      n = split(ENVIRON["members"], f)
+      for (i = 1; i <= n; i++) {
+        member = key(f[i])
+        if (member in times) row = member " " median(member)
+        else if (member in old) { row = member " " old[member]; kept = kept " " member }
+        else { none = none " " member; continue }
+        if (line != "" && length(line "  " row) > 100) { print line; line = "" }
+        line = (line == "") ? row : line "  " row
+      }
+      print line
+      printf "%s: --harness-table: %d log(s) read\n", me, ARGC - 1 >"/dev/stderr"
+      if (kept != "") print me ": --harness-table: no whole run, row kept:" kept >"/dev/stderr"
+      if (none != "") print me ": --harness-table: no whole run and no row:" none >"/dev/stderr"
+    }
+  ' "${newest[@]}" </dev/null
 }
 
 # count_tiers MEMBERS sets `fit`, what the tests list and the harness commands MEMBERS take by their
@@ -2331,6 +2437,10 @@ merged_plan() (
   fi
 )
 
+if [ "$harness_table" = 1 ]; then
+  print_harness_table "$@"
+  exit $?
+fi
 if [ -n "$plan_base" ]; then
   branch_plan
   exit $?

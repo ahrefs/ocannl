@@ -1493,13 +1493,14 @@ BADSORT
 }
 harness_leg_run 'cross-cutting sweep-driver aliases run in tests tier and scope shell tier to harness census #cross-sweep' cross_sweep_leg
 
+weigh_harnesses() { # ROWS: R's harness table gains ROWS, uncommitted
+  perl -pe "s/^(HARNESS_SECONDS=')\$/\$1\n$1/" "$HERE/merge-build-check.sh" >"$R/tools/merge-build-check.sh"
+}
+
 # The tests and harness tiers share TIERS_MAX recorded seconds (gh-ocannl-3269). The fixture's rows
 # stand for the two cost tables; at four jobs 2400 CPU seconds of tests are 600 s.
 tiers_fit_leg() {
   local linux_bin=$TMP/linuxbin:$TMP/dunebin tf_head tf_repo tf_manifest tf_list tf_how stale
-  weigh_harnesses() { # ROWS: R's harness table gains ROWS, uncommitted
-    perl -pe "s/^(HARNESS_SECONDS=')\$/\$1\n$1/" "$HERE/merge-build-check.sh" >"$R/tools/merge-build-check.sh"
-  }
   tf_manifest=$TMP/tf-manifest tf_list=$TMP/tf-list tf_repo=$TMP/owed-tiers-fit.git
   printf '%s\n' tools/test-one.sh tools/test-two.sh tools/test-three.sh >"$tf_manifest"
   printf '%s\n' '@test/operations/runtest-fixture_costly' >"$tf_list"
@@ -1572,6 +1573,14 @@ build --root . -j 4 @test/operations/runtest-fixture_costly" ]; then
   if [ "$rc" = 0 ] && has 'about 0 s of tests and 155 s of harnesses'; then
     report 0 'harness seconds are those of four lanes filled in list order'
   else report 1 'harness seconds are those of four lanes filled in list order' "exit $rc; $(cat "$TMP/out")"; fi
+
+  #    A run of some legs is half its member, rounded up.
+  printf 'tools/sub/a.sh\ttools/test-one.sh --only '\''^x'\''\n' >"$TMP/reach"
+  weigh_harnesses 'one 101'
+  FAKE_MANIFEST=$tf_manifest run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && has 'about 0 s of tests and 51 s of harnesses'; then
+    report 0 'an --only run counts as half its member'
+  else report 1 'an --only run counts as half its member' "exit $rc; $(cat "$TMP/out")"; fi
 
   # 7. Where the base changed the manifest or added a member, no run on the head covers the
   #    harnesses: they stay, and the tests are owed, but for a reached sweep-driver alias.
@@ -1651,5 +1660,65 @@ shell --jobs 4 --affected --files m.txt tools/sub/a.sh" ]; then
   else report 1 'every harness cost row names one manifest member' "$stale"; fi
 }
 harness_leg_run 'the tests and harness tiers share one limit of recorded seconds #tiers-fit' tiers_fit_leg
+
+# --harness-table reads the logs of passing builds, here ones the script itself wrote with a fake
+# tier's timings.
+harness_table_leg() {
+  local dir=$TMP/ht-state/merge-builds/logs/o--r bad want=$TMP/ht-want
+  table() { # [LOG...]
+    rc=0
+    (cd "$R" && SHIP_PR_STATE_DIR=$TMP/ht-state FAKE_MANIFEST=$TMP/ht-manifest \
+      "$BASH" tools/merge-build-check.sh --harness-table "$@") >"$TMP/ht-out" 2>"$TMP/ht-err" </dev/null || rc=$?
+  }
+  ht_log() { # N SECONDS [MORE]: log N, a day newer than log N-1, of a build where `one` took SECONDS
+    mkdir -p "$dir/$1"
+    FAKE_MEMBER_TIMING="HARNESS tools/test-one.sh finished in ${2}s (exit 0)${3:+
+$3}" run "$TMP/linuxbin:$TMP/dunebin" --all
+    [ "$rc" = 0 ] && cp "$TMP/out" "$dir/$1/build.log" && touch -t "2026120${1}0000" "$dir/$1/build.log"
+  }
+  printf 'tools/test-%s.sh\n' one two three four >"$TMP/ht-manifest"
+  fixture harness-table
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last m.txt && commit_on side && merge_side
+  weigh_harnesses 'one 7 two 20 gone 9'
+  # Six runs of `one`, the oldest out of the five that count: with it the median is 40.
+  ht_log 1 100 && ht_log 2 50 'HARNESS tools/test-four.sh finished in 6s (exit 0)' && ht_log 3 10 &&
+    ht_log 4 30 "HARNESS tools/test-two.sh --only '^x' finished in 2s (exit 0)" &&
+    ht_log 5 40 'HARNESS tools/test-four.sh finished in 8s (exit 0)' && ht_log 6 20 || {
+      report 1 'the fixture builds of the harness table pass' "exit $rc; $(cat "$TMP/out")"
+      return
+    }
+  # A block like the closing one, printed earlier in the log, is no run: with it the median is 20.
+  { sed 's/finished in 20s/finished in 5s/' "$dir/6/build.log"; echo more; cat "$dir/6/build.log"; } >"$TMP/ht-twice"
+  cp "$TMP/ht-twice" "$dir/6/build.log" && touch -t 202612060000 "$dir/6/build.log"
+  printf 'one 30  two 20  four 8\n' >"$want"
+  table "$dir"/*/build.log
+  if [ "$rc" = 0 ] && cmp -s "$want" "$TMP/ht-out" && grep -q 'row kept: two$' "$TMP/ht-err" &&
+     grep -q 'no row: three$' "$TMP/ht-err"; then
+    report 0 '--harness-table prints the median of the last five whole runs'
+  else report 1 '--harness-table prints the median of the last five whole runs' "exit $rc; $(cat "$TMP/ht-out" "$TMP/ht-err")"; fi
+
+  # The kept logs, among them a failed build's and a plan's, which timed no harness tier.
+  mkdir -p "$dir/7" && echo 'merge-build-check: compile tier FAILED (dune exit 1)' >"$dir/7/build.log"
+  cp "$dir/6/build.log" "$dir/7/plan.log"
+  table
+  if [ "$rc" = 0 ] && cmp -s "$want" "$TMP/ht-out" && grep -q ' 6 log(s) read$' "$TMP/ht-err"; then
+    report 0 '--harness-table without a LOG reads the kept logs that timed a harness tier'
+  else report 1 '--harness-table without a LOG reads the kept logs that timed a harness tier' "exit $rc; $(cat "$TMP/ht-out" "$TMP/ht-err")"; fi
+
+  cp "$dir/7/build.log" "$TMP/ht-failed.log"
+  { cat "$dir/6/build.log"; echo more; } >"$TMP/ht-more.log"
+  sed 's/(exit 0)$/(exit 1)/' "$dir/6/build.log" >"$TMP/ht-red.log"
+  sed '/^HARNESS .* finished in /d' "$dir/6/build.log" >"$TMP/ht-none.log"
+  sed '/^merge-build-check: passed$/d' "$dir/6/build.log" >"$TMP/ht-unpassed.log"
+  : >"$TMP/ht-empty.log"
+  for bad in failed more red none unpassed empty absent; do
+    table "$dir/6/build.log" "$TMP/ht-$bad.log"
+    if [ "$rc" = 2 ] && [ ! -s "$TMP/ht-out" ] && grep -qF "ht-$bad.log" "$TMP/ht-err"; then
+      report 0 "--harness-table refuses a log not in its form: $bad"
+    else report 1 "--harness-table refuses a log not in its form: $bad" "exit $rc; $(cat "$TMP/ht-out" "$TMP/ht-err")"; fi
+  done
+}
+harness_leg_run 'the harness table is read from the logs of passing builds #harness-table' harness_table_leg
 
 finish
