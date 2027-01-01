@@ -65,6 +65,9 @@
  (name interrupt_sweep)
  (package neural_nets_lib)
  (modules interrupt_sweep)
+ (foreign_stubs
+  (language c)
+  (names interrupt_sweep_stubs))
  (libraries base stdio unix fresh_process))
 
 ; A possibly non-returning call on its own domain under a deadline, a hang reported as a failed

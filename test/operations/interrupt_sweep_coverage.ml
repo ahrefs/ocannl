@@ -1,5 +1,8 @@
 (* gh-ocannl-3041: both real frames share the same allocation. A third, stale name must fail
-   coverage even when every interrupt still escapes. *)
+   coverage even when every interrupt still escapes.
+
+   gh-ocannl-3297: a finaliser that drops every exception, run by a collection inside the swept
+   call, is not the call's; the same drop made by the call itself is. *)
 open Base
 open Verdict.Claims
 module Sweep = Interrupt_sweep
@@ -7,6 +10,25 @@ module Sweep = Interrupt_sweep
 let[@inline never] inner () = Stdlib.Sys.opaque_identity (ref 1)
 let[@inline never] outer () = ignore (!(inner ()) : int)
 let[@inline never] cleanup () = ignore (Stdlib.Sys.opaque_identity (ref 2) : int ref)
+let[@inline never] drop () = try ignore (!(inner ()) : int) with _ -> ()
+
+(* Runs [f] as the finaliser of a value that is dead at once. *)
+let[@inline never] collect_with f =
+  let[@inline never] plant () =
+    Stdlib.Gc.finalise (fun _ -> f ()) (Stdlib.Sys.opaque_identity (ref 0))
+  in
+  plant ();
+  Gc_witness.settle ()
+
+let finalised = ref 0
+
+let[@inline never] collecting () =
+  outer ();
+  collect_with (fun () ->
+      drop ();
+      Int.incr finalised);
+  outer ()
+
 let case = "shared-stack"
 
 let () =
@@ -46,6 +68,21 @@ let () =
     (!cleaned && fixed.swallowed = 0
     && List.equal String.equal fixed.missing [ cleanup_name ]
     && not (Sweep.escapes fixed));
+  let dropped = Sweep.run ~functions:(Exact [ name ^ ".drop" ]) drop in
+  p "an interrupt the swept call itself drops is swallowed"
+    (dropped.points > 0 && dropped.swallowed = dropped.points && not (Sweep.escapes dropped));
+  let collected = Sweep.run ~functions:(Exact [ name ^ ".collecting" ]) collecting in
+  Sweep.report "collecting" collected;
+  p "an interrupt is not delivered inside a finaliser that runs during the swept call"
+    (!finalised > 0 && Sweep.escapes collected);
+  (* [~within] names no required function, so only the sweep's emptiness can refuse it. *)
+  let only_finaliser = Sweep.run ~within:(Sweep.in_function (name ^ ".drop")) collecting in
+  p "a sweep that selects only a finaliser's allocations is refused"
+    (only_finaliser.points = 0 && not (Sweep.escapes only_finaliser));
+  let inside = ref None in
+  collect_with (fun () -> inside := Some (Sweep.run ~functions:(Exact live) outer));
+  p "a sweep started inside a finaliser still sweeps its call"
+    (match !inside with Some r -> r.points = points && Sweep.escapes r | None -> false);
   let malformed =
     [
       "points=1 branch_ok=1";

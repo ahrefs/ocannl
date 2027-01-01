@@ -2,4 +2,8 @@ a shared stack credits both functions at one point: true
 an absent function fails an otherwise successful sweep: true
 the parent rejects a missing function reported by the count child: true
 cleanup after a Break earns no coverage in a fixed-length sweep: true
+an interrupt the swept call itself drops is swallowed: true
+an interrupt is not delivered inside a finaliser that runs during the swept call: true
+a sweep that selects only a finaliser's allocations is refused: true
+a sweep started inside a finaliser still sweeps its call: true
 the count protocol rejects missing, malformed and extra fields: true

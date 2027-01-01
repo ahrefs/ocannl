@@ -11837,7 +11837,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules interrupt_sweep_coverage)
- (libraries base unix interrupt_sweep arrayjit.verdict))
+ (libraries base unix gc_witness interrupt_sweep arrayjit.verdict))
 
 ; gh-ocannl-2538: isolated kernel JSON identity (written tensors and launch geometry) on a live
 ; fixture where a companion tensor moves between launches and launch ordinals swap.
