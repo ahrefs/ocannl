@@ -567,7 +567,12 @@
 # says anything about an edit made after the launch, or about ignored files and
 # the environment, which are configuration rather than source (see
 # record_checkout). The digest prints them as its `source:` line: the commit,
-# then `(clean)` or `+ N uncommitted paths`. At the run's end it records
+# then `(clean)` or `+ N uncommitted paths`. `box` names where it ran: the
+# box's fleet name, as the fleet's own slot records spell it (see plan_slot).
+# ship-pr's `pr-review.sh run-evidence` reads it with `cmd`, `head`, `dirty` and
+# `exit`. It is absent where no fleet-worker.sh names the box (outside the
+# fleet, or OCANNL_TOOL_FLEET_WORKER=none), and for a run ended before the probe
+# answered: never a hostname in its place. At the run's end it records
 # `elapsed` before publishing `exit`: whole wall-clock seconds from allocation
 # of the run directory to verdict publication, including resolution, waits
 # and diagnostics before the verdict. The digest reports dune's own
@@ -1016,6 +1021,8 @@ plan_slot() {
   slot_wait=${OCANNL_TOOL_SLOT_WAIT:-600}
   case $slot_wait in '' | *[!0-9]*) slot_wait=600 ;; esac
   slot_box=$fleet_slot_box slot_slots=$fleet_slot_slots slot_tokens=$fleet_slot_tokens
+  printf '%s\n' "$slot_box" >"$run_dir/box" ||
+    { echo "test-run: cannot record the box in $run_dir"; exit 126; }
 }
 # At most half of what the resolution left of the cap: the cap's alarm has run
 # since the supervisor started, and a busy slot must be able to refuse -- and
@@ -5477,6 +5484,8 @@ case $sub in
     mode=$1 cap=$2 test_cap=$3 DUNE=$4
     shift 4
     run_dir=$testrun_own
+    # Ahead of every refusal, whose record names its box too.
+    plan_slot
     # A checkout the launch found with unmerged paths is refused first of all
     # (unmerged_paths): nothing is asked of dune about a tree no commit names.
     unmerged=
@@ -5517,7 +5526,6 @@ case $sub in
       printf '%s\n' "$alias_refusal" | sed 's/^/test-run: ALIAS REFUSED: /'
       exit 2
     fi
-    plan_slot
     expect_backends=$(cat "$run_dir/expect-backend" 2>/dev/null) || expect_backends=
     if [ "$mode" = plan ]; then
       batch_resolve "$DUNE" "$run_dir/log" "$@"
