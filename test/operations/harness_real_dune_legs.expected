@@ -25,6 +25,7 @@ tools/test-ci-times.sh
 tools/test-codegen-corpus-diff.sh
 tools/test-comment-only-check.sh
 tools/test-compare-bounded-outcomes.sh
+tools/test-dependency-candidate.sh
 tools/test-device-memory-load.sh
 tools/test-draw-pins-diff.sh
 tools/test-fmt-check.sh

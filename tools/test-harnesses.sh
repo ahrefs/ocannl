@@ -331,6 +331,7 @@ shell tools/test-compare-bounded-outcomes.sh
 shell tools/test-device-memory-load.sh
 shell tools/test-refusal-manifest-sync.sh
 shell tools/test-switch-floors.sh
+shell tools/test-dependency-candidate.sh
 shell benchmarks/test-gh1133-cells.sh
 shell benchmarks/test-gh1253-cells.sh
 shell benchmarks/test-gh834-cells.sh
