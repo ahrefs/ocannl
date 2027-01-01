@@ -91,7 +91,7 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
   statement (gh-ocannl-2892).
 - Labels and debug names of tensors are display-only types, no longer strings, and a hand-written
   `Tensor.op_fun`, such as a custom initializer, must accept `?node_label` (gh-ocannl-2846).
-- Malformed or meaningless values of about 30 configuration keys are refused by name
+- Malformed or meaningless values of about 20 configuration keys are refused by name
   (`Utils.Invalid_config_value`). Some were ignored: a malformed `check_half_prec_constants_cutoff`
   switched its check off (gh-ocannl-2626, gh-ocannl-2648, gh-ocannl-2957).
 - Tuned schedules and placements cached by 1.2.1 are not reused: a tuned program searches again

@@ -626,7 +626,7 @@ January 1, 2027, compared with 1.2.1. [CHANGES.md](../CHANGES.md) lists the chan
   example's own sum, and `~` in a spec says where later broadcasting may add axes (#2983).
 - **A tuned schedule can be pinned.** With `autotune_pin_dir=<dir>`, a search stores its winner and
   later processes replay it without timing anything (#2797).
-- **Clearer refusals.** An unsized parameter is named (#2680), about 30 settings refuse a malformed
+- **Clearer refusals.** An unsized parameter is named (#2680), about 20 settings refuse a malformed
   value by name (#2626, #2648, #2957), and a bad einsum capture or stride is reported at its string
   (#2714, #2756).
 - **A compiler that is easier to read and extend.** Placement decisions are values of one compile
