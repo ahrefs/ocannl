@@ -497,8 +497,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   shards read, so that it can become the merge gate (in wave-20261111 every head move waited
   25 to 40 minutes on remote CI). Its format tier is `tools/fmt-check.sh` with the scans off, since
   the compile tier runs them. Its tests tier builds, at `-j 4`, the list
-  `tools/test-run.sh prepush --since MERGE_BASE..HEAD_SIDE --list` prints: `affected`'s default
-  list for the head side's change, without its `slow-` and `train-` members. The range form is why
+  `tools/test-run.sh prepush --since MERGE_BASE..HEAD_SIDE --list --or-first-tier` prints: `affected`'s
+  default list for the head side's change, without its `slow-` and `train-` members, or a
+  CROSS-CUTTING change's first tier. The range form is why
   `prepush --since` takes `OLD..NEW`: `--since BASE` reads the change off HEAD and the tree, and
   ship-pr's build of the base alone carries the merge's two parents on the BASE's tree, where
   that change is empty. Asked by the two revisions, both builds list the same change and each
@@ -7117,7 +7118,14 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `SHIP_PR_MERGE_REFRESH=0` prints `admitted`: `SHIP_PR_MERGE_REFRESH=1` withholds the plan
   verdict (exit 1, no `ship-pr-merge-plan:` line) so `ship-pr` falls back from `recheck
   --compile-only` to the full build and executes the refreshed first tier (the full build accepts
-  both `0` and `1`);
+  both `0` and `1`). The refresh plans again in full (gh-ocannl-3258). Its answer can differ from the
+  first plan's, because the reach is read from the merged tree and judged by the merged gate: the change of
+  lukstafi/ocannl-staging#3338 plans `first tier selected`, which a live loop can admit, on the master
+  just before the cost limit of gh-ocannl-3194, and owes its whole list, which no loop admits, just after. Nor
+  would ending that plan early save time. `affected` reads a scratch copy of the sources, so a built
+  tree makes it no cheaper, and the full build reuses the reach the plan cached. Without the plan the
+  build would ask the same thing while it holds a slot. What was asked twice was the default list of a
+  CROSS-CUTTING change, and `prepush --list --or-first-tier` now asks it once, in every plan;
   (4) `fleet-worker.sh execution loop-statement <owner/repo> cc <branch>` (discovered via
   `tools/fleet-worker-candidates.sh`, bounded by `FLEET_FETCH_TIMEOUT`, default 60 s) exits 0 with
   empty stderr and a valid closed-grammar fact set matching the repository (derived from

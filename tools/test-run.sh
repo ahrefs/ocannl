@@ -113,7 +113,9 @@
 #                             [build [DUNE OPTIONS...]] # the pre-push run: affected's default
 #                                                      # list without slow-/train-, as `run`
 #   tools/test-run.sh prepush --since BASE|OLD..NEW --list  # that list, one alias per line; runs none
-#                                                      # (tools/prepush-rewrite.sh says how)
+#                                                      # (tools/prepush-rewrite.sh says how);
+#                                                      # with --or-first-tier, the first tier
+#                                                      # of a complete CROSS-CUTTING list
 #
 # Query recovery boundary: `recover-query` reads only this worktree/state root's
 # owner pointer and lock census. Queries record a dedicated process group and a
@@ -716,7 +718,7 @@ reject_misplaced_options() {
     case $arg in
       --) return 0 ;;
       --cpu | --cpu=* | --gpu | --gpu=*) refuse_slot_option "$arg" ;;
-      --start | --start=* | --referenced-only | --referenced-only=*)
+      --start | --start=* | --referenced-only | --referenced-only=* | --or-first-tier | --or-first-tier=*)
         [ "$sub" != prepush ] || die "$arg belongs before the dune arguments, not after them:
   tools/test-run.sh $pp_usage
   dune has no such option, so this would have exited 1 having run nothing." ;;

@@ -196,9 +196,10 @@ FAKE
   chmod +x "$R/tools/test-harnesses.sh"
   # The formatter gate and the pre-push list, recorded apart from dune and the harness tier
   # ($FAKE_RECORD.tiers), so the records the selection legs compare stay what they were. The list
-  # is FAKE_LIST under the verdict FAKE_VERDICT and the status FAKE_PREPUSH_RC; the first tier is
-  # FAKE_TIER_LIST under FAKE_TIER_VERDICT and FAKE_TIER_RC (its ask repeats the list's trailer
-  # first, as prepush's does). Each ask counts FAKE_TRAIN_N train- members left off (0; `none`
+  # is FAKE_LIST under the verdict FAKE_VERDICT and the status FAKE_PREPUSH_RC. An ask with
+  # --or-first-tier whose list is so refused as cross-cutting (2) answers the first tier after that
+  # list's trailer, as prepush does: FAKE_TIER_LIST under FAKE_TIER_VERDICT and FAKE_TIER_RC. Each
+  # ask counts FAKE_TRAIN_N train- members left off (0; `none`
   # prints no count), and `affected` answers FAKE_AFFECTED under FAKE_AFF_VERDICT and FAKE_AFF_RC.
   # Both asks print FAKE_NAMED's lines on stderr (affected's literal-dependency lines). By default
   # the change reaches no per-test alias.
@@ -255,10 +256,14 @@ case " $* " in
     cat "${FAKE_AFFECTED:-/dev/null}"
     [ "${FAKE_AFF_VERDICT-ok}" = none ] || printf 'affected: verdict=%s\n' "${FAKE_AFF_VERDICT-ok}" >&2
     exit "${FAKE_AFF_RC:-0}" ;;
-  *' --referenced-only '*)
+esac
+case "${FAKE_PREPUSH_RC:-0}/${FAKE_VERDICT-ok} $* " in
+  '2/cross-cutting '*' --or-first-tier '*)
     cat "${FAKE_TIER_LIST:-/dev/null}"
     reason
     printf 'affected: verdict=cross-cutting\n' >&2
+    # A wide first tier gives its reason again, after the default list's.
+    [ "${FAKE_TIER_VERDICT-ok}" != cross-cutting ] || reason
     count
     [ "${FAKE_TIER_VERDICT-ok}" = none ] || printf 'affected: verdict=%s\n' "${FAKE_TIER_VERDICT-ok}" >&2
     exit "${FAKE_TIER_RC:-0}" ;;

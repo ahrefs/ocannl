@@ -26,14 +26,15 @@
 #            rechecks after the base has moved. Failure refuses the merge under tier name
 #            `traced-compile` and prints `reproduce with: tools/traced-check.sh @check`.
 #   tests    always: the per-test aliases the PR's change reaches, as the pre-push run lists them
-#            (`tools/test-run.sh prepush --since MERGE_BASE..HEAD_SIDE --list`: affected's default
-#            list without its `slow-` and `train-` members), built by `dune build -j 4`. The
+#            (`tools/test-run.sh prepush --since MERGE_BASE..HEAD_SIDE --list --or-first-tier`:
+#            affected's default list without its `slow-` and `train-` members, or the first tier
+#            below, in one ask), built by `dune build -j 4`. The
 #            change is read from the two REVISIONS, never from the tree, and the reach from the
 #            tree: so ship-pr's build of the base alone (below) asks about the same change and
 #            runs the base's own copies of those tests. Three answers run less than the list:
 #              - no per-test alias reached: nothing to run, the tier passes;
 #              - CROSS-CUTTING (the list is most of the suite): its first tier runs
-#                (`prepush --referenced-only`) when that is narrow and non-empty, nothing when it
+#                (as `prepush --referenced-only`) when that is narrow and non-empty, nothing when it
 #                is wide or empty. The rest is OWED, said on a line of its own: the suite is
 #                longer than this build's bound, so a cross-cutting change runs it before the
 #                merge on the PR's head and records that run (OWED RECORD, below), unless a live
@@ -150,7 +151,11 @@
 #            commit ancestry. In `--plan-merge`, only `SHIP_PR_MERGE_REFRESH=0` prints `admitted`:
 #            `SHIP_PR_MERGE_REFRESH=1` withholds the plan verdict (exit 1, no `ship-pr-merge-plan:`
 #            line) so `ship-pr` falls back from `recheck --compile-only` to the full build and
-#            executes the refreshed first tier (the full build accepts both `0` and `1`). No reader,
+#            executes the refreshed first tier (the full build accepts both `0` and `1`). The refresh
+#            plans again in full (gh-ocannl-3258): what a head owes is read from the merged tree, by
+#            the merged gate, so a new commit on the base can change it. Withholding on the earlier
+#            plan's answer would save nothing, as the full build takes the reach this plan caches and
+#            would otherwise ask for it inside its slot. No reader,
 #            missing verb (exit 2), no network (exit 3), not live (exit 1) or any validation failure
 #            falls back to `tools/owed-run.sh check` (today's rule). Both `--plan-merge` and the
 #            full merge build read the statement afresh (never cached in the reach cache); the full
@@ -786,9 +791,9 @@ read_parents() {
   }
 }
 
-# list_ask prints the ask whose stderr goes with $tests_dir/list: the first-tier ask when a
-# cross-cutting change asked one (it repeats the default ask's stderr, then its own), else the
-# default ask. The train- names (owed_needs) and the coverage lines (cover_tier) are read from it,
+# list_ask prints the file whose text goes with $tests_dir/list: the whole ask when a cross-cutting
+# change had its first tier asked (the default list's stderr, then the tier's), else the default
+# list's. The train- names (owed_needs) and the coverage lines (cover_tier) are read from it,
 # so both describe the list this build runs.
 list_ask() {
   if [ -f "$tests_dir/ask-first" ]; then echo "$tests_dir/ask-first"; else echo "$tests_dir/ask"; fi
@@ -819,54 +824,51 @@ list_over() {
 # so the build of the base alone asks about the same one. The ask's own output is kept in
 # $tests_dir/ask: it names the list and its size, which differ between a merge and its base.
 ask_tests() {
-  local rc=0 verdict
+  local rc=0 verdict trailers tier=
   tests= tests_verdict= tests_owed= tests_why= tests_incomplete=0
   if [ -z "$mb" ]; then
     tests=unread tests_why="$mb_why, so what the change reaches cannot be asked"
     return
   fi
-  "${BASH:-bash}" "$root/tools/test-run.sh" prepush --since "$mb..$head" --list \
+  "${BASH:-bash}" "$root/tools/test-run.sh" prepush --since "$mb..$head" --list --or-first-tier \
     >"$tests_dir/list" 2>"$tests_dir/ask" </dev/null || rc=$?
-  verdict=$(sed -n 's/^affected: verdict=//p' "$tests_dir/ask" | tail -n 1)
+  # One trailer is the default list's. A second is the first tier's, asked only where the default
+  # list is a complete CROSS-CUTTING one.
+  trailers=$(grep -c '^affected: verdict=' "$tests_dir/ask")
+  verdict=$(sed -n 's/^affected: verdict=//p' "$tests_dir/ask" | head -n 1)
   tests_verdict=$verdict
-  case $rc/$verdict in
-    0/ok) tests=list ;;
-    3/incomplete) tests=list tests_incomplete=1 tests_owed='the list is INCOMPLETE (a changed path is UNMAPPED), so what that path reaches' ;;
-    2/cross-cutting,incomplete)
+  [ "$trailers/$verdict" != 2/cross-cutting ] || tier=$(sed -n 's/^affected: verdict=//p' "$tests_dir/ask" | tail -n 1)
+  case $trailers/$rc/$verdict${tier:+/$tier} in
+    1/0/ok) tests=list ;;
+    1/3/incomplete) tests=list tests_incomplete=1 tests_owed='the list is INCOMPLETE (a changed path is UNMAPPED), so what that path reaches' ;;
+    1/2/cross-cutting,incomplete)
       # prepush asks no first tier of an incomplete list, and its refusal (2) is the status of its
       # other refusals too: nothing in this answer says the refusal was that one, so nothing here
       # says what to run or that running nothing is right.
       tests=unread tests_why='the change is CROSS-CUTTING and its list INCOMPLETE (a changed path is UNMAPPED), so no first tier can be asked: map the path in tools/affected-tests.sh, which tools/test-run.sh affected names as UNMAPPED' ;;
-    2/cross-cutting)
-      rc=0
-      "${BASH:-bash}" "$root/tools/test-run.sh" prepush --referenced-only --since "$mb..$head" --list \
-        >"$tests_dir/list" 2>"$tests_dir/ask-first" </dev/null || rc=$?
-      # The first tier's own verdict: narrow (ok), incomplete, or wide (cross-cutting again, which
-      # prepush refuses with 2). This ask prints the default list's trailer before the first
-      # tier's, so the tier answered only when there are TWO trailers; with one, the last trailer
-      # is the default list's `cross-cutting` again, and a query that failed before the tier was
-      # asked would read as a wide tier. Any other answer -- a failed query, a lock refusal, a
-      # missing trailer -- is no reading of the tier and fails it. This second ask is also what
-      # vouches for the first one's refusal: a first ask that exited 2 for another reason fails
-      # here the same way, before the tier's trailer.
-      verdict=$(sed -n 's/^affected: verdict=//p' "$tests_dir/ask-first" | tail -n 1)
-      [ "$(grep -c '^affected: verdict=' "$tests_dir/ask-first")" = 2 ] || verdict='no trailer of its own'
-      case $rc/$verdict in
-        0/ok)
-          if [ -s "$tests_dir/list" ] && [ "$(grep -c . "$tests_dir/list")" -gt 0 ]; then
-            tests=list tests_owed='the change is CROSS-CUTTING, so every per-test alias past its first tier'
-          else
-            tests=owed tests_owed='the change is CROSS-CUTTING and its first tier has no per-test alias, so the whole list'
-          fi ;;
-        3/incomplete) tests=list tests_incomplete=1 tests_owed='the change is CROSS-CUTTING and its first tier INCOMPLETE (a changed path is UNMAPPED), so every per-test alias past what that tier holds' ;;
-        2/cross-cutting | 2/cross-cutting,incomplete)
-          tests=owed tests_owed='the change is CROSS-CUTTING with no narrow first tier, so the whole list' ;;
-        *)
-          cat "$tests_dir/ask-first" >>"$tests_dir/ask"
-          tests=unread tests_why="tools/test-run.sh prepush --referenced-only --since ${mb:0:8}..${head:0:8} --list exited $rc with no verdict this script reads" ;;
-      esac ;;
-    *) tests=unread tests_why="tools/test-run.sh prepush --since ${mb:0:8}..${head:0:8} --list exited $rc with no verdict this script reads" ;;
+    2/0/cross-cutting/ok)
+      if [ -s "$tests_dir/list" ] && [ "$(grep -c . "$tests_dir/list")" -gt 0 ]; then
+        tests=list tests_owed='the change is CROSS-CUTTING, so every per-test alias past its first tier'
+      else
+        tests=owed tests_owed='the change is CROSS-CUTTING and its first tier has no per-test alias, so the whole list'
+      fi ;;
+    2/3/cross-cutting/incomplete) tests=list tests_incomplete=1 tests_owed='the change is CROSS-CUTTING and its first tier INCOMPLETE (a changed path is UNMAPPED), so every per-test alias past what that tier holds' ;;
+    2/2/cross-cutting/cross-cutting | 2/2/cross-cutting/cross-cutting,incomplete)
+      tests=owed tests_owed='the change is CROSS-CUTTING with no narrow first tier, so the whole list' ;;
+    # A first tier that did not answer for itself lands here: with the default list's trailer alone,
+    # `cross-cutting` is that list's verdict and not a wide tier. So does any other failed query, a
+    # lock refusal, or a status and a verdict that do not belong together.
+    *) tests=unread tests_why="tools/test-run.sh prepush --since ${mb:0:8}..${head:0:8} --list --or-first-tier exited $rc with no verdict this script reads" ;;
   esac
+  # Past the first trailer the ask speaks of the first tier: list_ask's readers take that whole ask,
+  # and the default list's own reach and reasons are read from $tests_dir/ask.
+  if [ "$tests" != unread ] && [ "$trailers" = 2 ]; then
+    { mv "$tests_dir/ask" "$tests_dir/ask-first" &&
+      sed '/^affected: verdict=/q' "$tests_dir/ask-first" >"$tests_dir/ask"; } || {
+      tests=unread tests_why='could not split the pre-push ask'
+      return
+    }
+  fi
   # The bound's share: a list over either limit does not run, whichever answer it came from.
   if [ "$tests" = list ]; then
     list_over "$tests_dir/list" || return 0
@@ -1242,7 +1244,7 @@ show_tiers() {
   echo "$me: compile tier: dune build @check @test/operations/scans (always)"
   show_traced_compile
   if [ -n "$mb" ]; then
-    echo "$me: tests tier: the per-test aliases the head's change reaches, by tools/test-run.sh prepush --since ${mb:0:8}..${head:0:8} --list (always)"
+    echo "$me: tests tier: the per-test aliases the head's change reaches, by tools/test-run.sh prepush --since ${mb:0:8}..${head:0:8} --list --or-first-tier (always)"
   else
     echo "$me: tests tier: UNREAD -- $mb_why, so the tier fails"
   fi
