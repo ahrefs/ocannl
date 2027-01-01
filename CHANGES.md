@@ -62,14 +62,14 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 ### Changed
 
 - Reading a computed value from the host, or an ordinary `Context.copy` of it, needs an `Observe`
-  request on the compile that produces it. Parameters, host data, uploads, the loss, parameter
-  gradients and the outputs of `Train.to_routine` need none (gh-ocannl-1000).
+  request on the compile that produces it. Parameters, host data and uploads need none; the `Train`
+  helpers add it for the loss, gradients and final results (gh-ocannl-1000).
 - Closed batch rows align from the left when broadcasting; input and output rows still align from
-  the right. `x ++ "bt|h => b|h"` now broadcasts back per example. Write `~b|h` for the old reading
-  (gh-ocannl-2983).
+  the right. `x ++ "bt|h => b|h"` now broadcasts back per example, and `"bt|h => t|h"` no longer per
+  position: write `~t|h` (gh-ocannl-2983).
 - An initializing accumulation (`=:+`, `=:*`, `=:@^`, ...) always clears its target first, also when
-  the right-hand side reads the target: `x =:+ x * y ~logic:"."` gives zeros. For an update, write
-  `x =: x * y ~logic:"."` (gh-ocannl-3244).
+  the right-hand side reads the target: `x =:+ x * y ~logic:"."` gives zeros, on fixed-size axes
+  too. For an update, write `=:` (gh-ocannl-3244).
 - An optimizer step beside such an accumulation in one routine may now be refused at compile,
   because each run would undo the step. The release history lists the rewrites (gh-ocannl-3244).
 - The library `neural_nets_lib.context` replaces `arrayjit.context`, `arrayjit.autotune` and
@@ -80,15 +80,15 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 - Each `_` in an einsum spec is an axis of its own, as documented. In 1.2.1 all `_` were one axis,
   so `"i _ => _ i"` was a transpose; it now sums over the first `_` (gh-ocannl-2637).
 - In `[%%extend_dsls]` and `%op`, an `open` of a DSL's `O` around an expression or a definition's
-  result chooses the DSL: `NTDSL.O` cuts the gradient, also of `**.`. In 1.2.1 it was ignored there
-  (gh-ocannl-3253, gh-ocannl-3272).
+  result chooses the DSL: `NTDSL.O` cuts the gradient, also of `**.`, and `TDSL.O` restores it. In
+  1.2.1 both were ignored there (gh-ocannl-3253, gh-ocannl-3272).
 - `%op` and `%%extend_dsls` call the function or operator that a definition binds itself, where they
   silently called the DSL's of the same name. Where the two cannot be told apart, the name is
   refused (gh-ocannl-3200, gh-ocannl-3212, gh-ocannl-3219).
 - `%cd` refuses an operand that needs one projection but mixes slots, such as `g2 =+ g * (-1 *. t1
   /. (t2 **. 2))`. It picked one silently, which could be wrong (gh-ocannl-3131, gh-ocannl-3142).
-- `%cd` refuses an assignment or a sequence used as an operand, and says to assign in an earlier
-  statement (gh-ocannl-2892).
+- `%cd` refuses an assignment used as an operand, also with explicit `~projections`, and says to
+  assign in an earlier statement (gh-ocannl-2892).
 - Labels and debug names of tensors are display-only types, no longer strings, and a hand-written
   `Tensor.op_fun`, such as a custom initializer, must accept `?node_label` (gh-ocannl-2846).
 - Malformed or meaningless values of about 20 configuration keys are refused by name
@@ -144,9 +144,9 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
   `~requests:(Train.materialize_non_literals t)` (gh-ocannl-1000).
 - `Context.decide_reading` and `decide_readings`: use `Context.decide_search`,
   `decide_materialized`, `decide_inline` or `decide_footprint` (lukstafi/ocannl-staging#3149).
-- `Context.compile`'s `?prelowered`, `?reuse` and `?retain`, `Context.retained` and
-  `Ir.Lowering_reuse`: keep the `code` of `Context.compile_lowered` and link it again
-  (gh-ocannl-852).
+- `Context.compile`'s `?prelowered`: pass the code through `Context.lowering_as_written` to
+  `compile_lowered`. Its `?reuse` and `?retain`, `Context.retained` and `Ir.Lowering_reuse`: link
+  one `code` again (gh-ocannl-852).
 - `Context.run ?timing`: use `Context.dispatch` in a timing loop (lukstafi/ocannl-staging#2724).
   `Context.Builtins_cc`: link `arrayjit.builtins_cc` (lukstafi/ocannl-staging#3100).
 - `Tensor.print`'s ignored arguments `?force`, `?with_backend_info`, `?single_node` and
@@ -171,9 +171,9 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 - `?replay` of `Schedule.fission_segmented` and `Autotune.tuner_fission`: use `fission_replay` and
   `tuner_fission_replay` (gh-ocannl-2896). `Ops.Round_prec` is `Low_level.Round_read`
   (gh-ocannl-2871).
-- The configuration keys `enable_device_only` and `gpu_default_seed_narrow_storage`. Neither had an
-  effect any more, and a leftover one prints an "unknown config key" warning
-  (lukstafi/ocannl-staging#2539, gh-ocannl-1634).
+- The configuration keys `enable_device_only` and `gpu_default_seed_narrow_storage`. A leftover one
+  prints an "unknown config key" warning. With the first went `?hosted_only` and `?restore_defaults`
+  of the `all_debugs` functions (lukstafi/ocannl-staging#2539, gh-ocannl-1634).
 
 ### Fixed
 
@@ -234,7 +234,8 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 - An upload near the device's memory limit no longer fails for asking a larger shared buffer than
   the tensor needs (gh-ocannl-2749).
 - On discrete AMD GPUs the tuner timed kernels without the queue alignment it was meant to have, so
-  timings could be off by about 40%. Schedules cached that way are searched again (gh-ocannl-3095).
+  the phase of the queue could decide a comparison. Schedules cached that way are searched again
+  (gh-ocannl-3095).
 - On AMD, `hip_printf_fifo_size` made the device fail to open. It now warns once and keeps ROCm's
   size (gh-ocannl-2747).
 - Ctrl-C, out-of-memory and stack overflow end a tuning search or a compile, where they could be
@@ -248,24 +249,15 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 
 ### Measured performance and limitations
 
-- No benchmark report was made for this release: the README's comparison with PyTorch and tinygrad
-  is still the 1.2 tag's, of November 20. The figures below compare one change with the code just
-  before it (gh-ocannl-3249).
-- Untuned `gpt2_mini` inference step, batch 8x128, RTX 5070 Ti Laptop, with `model_default_schedule`
-  and `model_default_tensorize` on: f16 4.20 to 2.25 ms, bf16 4.17 to 2.25 ms. The training step did
-  not change (gh-ocannl-1663).
-- One kernel, the fused q/k/v projection, untuned, `model_default_schedule` on: 0.64 to 0.74 of its
-  former time at three of five sizes on an RTX 5070 Ti Laptop, 0.39 to 0.70 at four of five on an RX
-  7700S. No whole step was timed (gh-ocannl-3209).
-- Winograd under `approximate`, untuned `cifar_resnet` training step at batch 64, over direct
-  convolution: 0.85 on an RTX 5070 Ti Laptop, 0.84 on an RX 7700S, level on an AVX2 CPU, 1.04
-  (slower) on the GPU of an M4 Max (gh-ocannl-1548, gh-ocannl-3211).
-- One fp8 matrix multiply (8192x32x4096), untuned, RTX 5070 Ti Laptop: 0.471 to 0.169 ms. On an RX
-  7700S the kernel is the same as before (gh-ocannl-2543).
-- Tuning one `gpt2_mini` kernel, compilation included, takes 6 to 8% less time on an RTX 5070 Ti
-  Laptop and 18 to 19% less on an RX 7700S, with the same winners (gh-ocannl-2576).
-- An appending `Persistence.save` that keeps 16.8 MB of tensors allocates 1.18 MB, where it loaded
-  them all: 16.9 MB (gh-ocannl-2761).
+- No benchmark report was made for this release, and its speed against 1.2.1 is not known. The
+  release history has the figures of single changes, with the machine and what was timed
+  (gh-ocannl-3249).
+- With `model_default_schedule` and `model_default_tensorize` on, untuned CUDA inference at f16 and
+  bf16 no longer loses speed to matrix instructions that do not pay (gh-ocannl-1663).
+- Under `approximate`, Winograd makes an untuned `cifar_resnet` training step faster on the CUDA and
+  HIP laptops it was timed on, and no faster on a CPU or on Metal (gh-ocannl-1548, gh-ocannl-3211).
+- Tuning spends less time on candidates that cannot win (gh-ocannl-2576), and an appending
+  `Persistence.save` no longer loads the tensors it keeps (gh-ocannl-2761).
 - Known limit: an initializing accumulation is not protected when its operand is itself computed
   from the target and inlined. Nothing reports it; request `Materialize` for that operand
   (gh-ocannl-3264).

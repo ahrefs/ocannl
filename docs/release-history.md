@@ -633,7 +633,8 @@ January 1, 2027, compared with 1.2.1. [CHANGES.md](../CHANGES.md) lists the chan
   (#1000), legality is judged on one path (#1463), `arrayjit` no longer contains the context layer
   (#852), and the largest source files are split into layered modules (#2666).
 
-Most programs are not faster than with 1.2.1. The exceptions are under *Measured* below.
+Nobody has measured v1.3 against 1.2.1 as a whole, so expect no general speed-up. Changes that were
+measured one at a time are under *Measured* below.
 
 ### Upgrading from 1.2.1
 
@@ -646,20 +647,35 @@ on the `cc` backend.
 | You wrote | 1.2.1 | 1.3 | To keep the 1.2.1 result |
 |---|---|---|---|
 | A tensor with fewer batch axes, broadcast into more: `x - (x ++ "bt\|h => b\|h")` | its batch axes match the last ones | they match the first ones | `"bt\|h => ~b\|h"` |
+| A statistic over the first batch axis: `x - (x ++ "bt\|h => t\|h")` | subtracted at its own position `t`, as meant | subtracted along the other axis | `"bt\|h => ~t\|h"` |
 | A causal mask or position table: `NTDSL.init ~b:[ seq ] ...` | varies with the last batch axis | varies with the first | `` NTDSL.init ~batch_alignment:`Suffix ~b:[ seq ] ... `` |
-| `x =:+ x * y ~logic:"."`, or another initializing accumulation that reads its target | the product | the target is cleared first: zeros for `=:+`, minus infinity for `=:@^` | `x =: x * y ~logic:"."` |
+| `x =:+ x * y ~logic:"."`, or another initializing accumulation that reads its target, on axes of fixed size with one value per cell | the product of the old contents | the target is cleared first, so `x` reads as 0 (as 1 for `=:*`, as minus infinity for `=:@^`) | `x =: x * y ~logic:"."` |
 | `x =:- w`, and `=:/`, `=:**`, `=:\|\|`, `=:&&`, with each cell written once | `w` | `-w`; `1 / w`; 1; 0 or 1 | `x =: w` |
 | Two `_` in an einsum spec: `"i _ => _ i"` | one axis, so a transpose | two axes: a sum over the first | a letter: `"ij => ji"` |
 | `NTDSL.O.(x **. 2.0)` inside `%op`, or `NTDSL.O.( ... )` around a result in `[%%extend_dsls]` | the gradient goes through | no gradient | drop the `NTDSL.O` |
+| `TDSL.O.( ... )` around a result in `[%%extend_dsls]`, used through the extended `NTDSL` | no gradient | the gradient goes through | drop the `TDSL.O` |
+| An operator such as `**.`, bound inside your own `%op` definition | the DSL's operator was called | yours is called | rename or remove your binding |
 
-The first two rows matter most. Where the two batch sizes differ, the program is refused with a
+The first three rows matter most. Where the two batch sizes differ, the program is refused with a
 shape error. Where they are equal, for example a batch of 8 sequences of length 8, it runs and reads
-other cells. The position encodings and attention blocks of `Nn_blocks` are already adjusted. See
-[Syntax of the generalized einsum notation](syntax_extensions.md#syntax-of-the-generalized-einsum-notation).
+other cells.
+
+- The position encodings of `Nn_blocks` are already adjusted. A causal mask that you build and pass to
+  its attention or decoder blocks is not: add `` ~batch_alignment:`Suffix `` to it.
+- For a literal, or any tensor you already have, write `m ++ "b|h => ~b|h"`.
+- A spec that names the batch axis sets the alignment again, so `"t|h => t|h"` undoes a
+  `` `Suffix ``. Put the `~` in that spec too.
+
+For the notation, see [Syntax of the generalized einsum notation](syntax_extensions.md#syntax-of-the-generalized-einsum-notation).
+
+Rewrite `x =:+ x * y` to `=:` only where 1.2.1 gave you the product. On an axis with a symbolic size, or
+where several values are added into one cell, 1.2.1 cleared `x` first as well, so nothing changes there.
 
 Results also change where 1.2.1 was wrong (the list under *What you gain*). If your model divides
 `1.0` or another broadcast value by a parameter or by something computed from one, its gradients
-were wrong, and it is worth training it again.
+were wrong, and it is worth training it again. One side effect: for a quotient with an explicit
+`~spec` in single precision, the gradient now overflows to infinity when the denominator is below about
+2^-64 (5e-20) in magnitude. Plain `/.` is not affected.
 
 `Parallel.data_parallel` without `~backend_name` used the CPU when no `backend` was set. It now takes
 the first of Metal, CUDA, HIP and CPU that is present (#2801). To stay on the CPU, run with
@@ -674,8 +690,11 @@ intermediate value unless the compile that produces it asked for it:
 Context.to_host: node h was not requested as observable in its producing compile. Pass ~requests:[ (tn, Observe) ] to that compile, or copy from an authorized source.
 ```
 
-You need no request for parameters and their gradients, the loss, literals, host data and values you
-uploaded, or the results of `Train.forward_once` and `Train.to_routine`. For the rest, pass one:
+You need no request for parameters, literals, host data and values you uploaded. The `Train` helpers add
+the request for you for the loss and the parameter gradients (`Train.grad_update`), for the tensor given
+to `Train.forward` or `forward_once`, and for the final results of a `Train.to_routine`, meaning those
+that nothing later in the routine reads. For the rest, also when you write the computation yourself and
+call `Context.compile`, pass one:
 
 ```ocaml
 open Base
@@ -737,7 +756,7 @@ Then the common changes in code:
 | 1.2.1 | 1.3 |
 |---|---|
 | `Train.set_materialized t.value` | `~requests:[ (t.value, Materialize) ]` on the compile; add `(t.value, Observe)` to read it from the host |
-| `Train.set_virtual t.value` | `~requests:[ (t.value, Require_virtual) ]` |
+| `Train.set_virtual t.value` | `~requests:[ (t.value, Require_virtual) ]`; add `(t.value, Observe)` to read it from the host |
 | `Train.every_non_literal_materialized t` | `~requests:(Train.materialize_non_literals t)`; add `Observe` for each value you read |
 | `Train.CDSL.single`, `double`, `half` | `Ir.Ops.single`, `double`, `half` |
 | `Train.CDSL.virtualize_settings.f <- v` | `(Train.CDSL.virtualize_settings ()).f <- v` |
@@ -745,7 +764,8 @@ Then the common changes in code:
 | `Lazy.force tn.dims` used as an array | `Ir.Tnode.dims_array tn` |
 | A hand-written initializer or other `Tensor.op_fun` | accept `?node_label` right after `?label`, and pass it on |
 | `Tensor.print ~force:...` | drop the argument; it did nothing |
-| `c =: (a =: x)` in `%cd` | two statements: `a =: x; c =: a` |
+| `~fetch_op:(Ir.Assignments.Constant v)` in `NTDSL.term` and the like | `~fetch_op:(Constant v)` |
+| A local function named like a DSL one (`relu`, `add`) that heads the result of a `%op` function | accept `?node_label` too |
 | `["A"]` or `["in"]` as an einsum capture | a lowercase name that is not an OCaml keyword |
 
 A file that opened `Base` only to make `%op` compile now gets an unused-open warning. Delete the
@@ -785,13 +805,13 @@ outside the repository need the same care.
 - [x] Errors and interrupts: Ctrl-C and out-of-memory end a search (#2793), and memory that a GPU
   driver refused to free is freed later (#2792).
 
-627 issues were completed between the 1.2.1 tag and January 1, 125 of them in the v1.3 milestone.
+627 issues were completed between the 1.2.1 tag and January 1, 124 of them in the v1.3 milestone.
 
 ### Measured
 
 No benchmark report was made for v1.3, and no figure compares it with 1.2.1 as a whole. The README's
 comparison with PyTorch and tinygrad is still the one made at the 1.2 tag. Each figure below compares
-one change with the code just before it, without tuning.
+one change with its absence, without tuning: the code just before it, or the setting turned off.
 
 | What was timed | Machine | Before | After | Applies when |
 |---|---|---|---|---|
@@ -799,9 +819,10 @@ one change with the code just before it, without tuning.
 | The same, one training step | the same | 8.24 ms | 8.22 ms | the same |
 | One kernel: an attention `q`/`k`/`v` projection with its bias and activation (#3209) | RTX 5070 Ti Laptop (CUDA) | 1 | 0.64 to 0.74, at three of five sizes | `performance` or `approximate` profile |
 | The same kernel | RX 7700S (HIP) | 1 | 0.39 to 0.70, at four of five sizes | the same |
-| One kernel: an fp8 matrix multiply, 8192x32x4096 (#2543) | RTX 5070 Ti Laptop (CUDA) | 0.471 ms | 0.169 ms | `model_default_tensorize` is on |
+| One kernel: an fp8 matrix multiply, 8192x32x4096 (#2543) | RTX 5070 Ti Laptop (CUDA) | 1 | 0.36 | `model_default_tensorize` is on |
 
-For the attention kernel, the sizes not counted keep the schedule they had. On a Radeon 8060S the
+The first row removes a slowdown rather than adding speed: with `model_default_tensorize` off, that step
+already took 2.25 ms. For the attention kernel, the sizes not counted keep the schedule they had. On a Radeon 8060S the
 choice changes at one of the five sizes, and its speed was not measured.
 
 Winograd convolution (on under `approximate`) now needs about as much memory as direct convolution.
