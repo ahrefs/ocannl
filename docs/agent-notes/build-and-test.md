@@ -1478,8 +1478,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `tools/linux-shell-leg.sh` command that records it. Where the base changed the harness manifest,
   no run on the head covers them, and the plan owes the suite (`runtest`) instead, keeping only the
   tests the harness scope needs. So a full tests tier (750 s) leaves room for
-  450 s of harnesses, and a change of `tools/test-run.sh` (about 620 s) for 2320 CPU seconds of
-  tests. So split a member when it is what a common change waits
+  450 s of harnesses, and a change of `tools/test-run.sh` (about 600 s) for 2400 CPU seconds of
+  tests. `tools/merge-build-check.sh --harness-table`, run on the box that keeps the merge-build
+  logs, prints the rows of `HARNESS_SECONDS` anew from them (gh-ocannl-3303): paste them over the
+  old ones when a harness has gained or lost legs. A member run with `--only` counts as half its
+  row. So split a member when it is what a common change waits
   for, and otherwise cut work. A file one or two legs read is declared for them
   (`# affected-reads: PATH --only 'ERE'`) and its name written in two parts in the code, since
   what the text names reaches every leg: this note costs legs 36f and 36g of `digest`, and
