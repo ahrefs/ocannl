@@ -608,14 +608,18 @@ def kernel_compiler(command, env, out):
 
 
 def kernel_compilers(arms, records, env, out):
-    """`kernel_compiler` per arm, from each arm's first traced cell: {label: fingerprint}."""
+    """`kernel_compiler` per arm, from the arm's first cell that read the compiler setting:
+    {label: fingerprint}. An {"error"} where none did: a cell can stop before it reads the setting,
+    and the default compiler would then stand in for one that was stated."""
+    key = "cc_backend_compiler_command"
     compilers = {}
     for arm in arms:
-        config = next((r["config"] for r in records
-                       if r["arm"] == arm["label"] and r["config"]), {})
-        command = config.get("cc_backend_compiler_command", {}).get("value", "")
-        compilers[arm["label"]] = kernel_compiler(command, env,
-                                                  out / f"ocamlc-config-{arm['label']}.txt")
+        label = arm["label"]
+        setting = next((r["config"][key] for r in records
+                        if r["arm"] == label and key in (r["config"] or {})), None)
+        compilers[label] = (
+            {"error": f"no cell read ocannl_{key}"} if setting is None
+            else kernel_compiler(setting["value"], env, out / f"ocamlc-config-{label}.txt"))
     return compilers
 
 

@@ -101,8 +101,9 @@ subprocess.run(["bash", "-c", "true"])
 
 
 # The record `Utils.config_record_to_json` prints (config_records.py's schema) for every
-# `--ocannl_<key>=<value>` the stub was given, and then `body` (Python source, with `argv` and
-# `positionals` bound).
+# `--ocannl_<key>=<value>` the stub was given, and the default one of the compiler setting where it
+# was given none, as every process that compiled a cc kernel prints; then `body` (Python source, with
+# `argv` and `positionals` bound).
 STUB = '''#!{python}
 import json as _json, sys
 argv = sys.argv[1:]
@@ -112,6 +113,10 @@ for a in argv:
         print(_json.dumps({{"ocannl_config": 1, "key": key, "value": value,
                            "source": "commandline", "layer": "commandline", "profile": None,
                            "origin": a}}, separators=(",", ":")), file=sys.stderr)
+if not any(a.startswith("--ocannl_cc_backend_compiler_command=") for a in argv):
+    print(_json.dumps({{"ocannl_config": 1, "key": "cc_backend_compiler_command", "value": "",
+                       "source": "default", "layer": "default", "profile": None, "origin": None}},
+                      separators=(",", ":")), file=sys.stderr)
 positionals = [a for a in argv if not a.startswith("--")]
 {body}
 '''
