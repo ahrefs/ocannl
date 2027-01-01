@@ -516,6 +516,40 @@ pp_tier_guard_check() {
 pp_tier_guard_check
 if [ -z "$pp_guard_detail" ]; then report 0 "prepush --referenced-only: non-cross-cutting defaults refuse run/list/start";
 else report 1 "prepush --referenced-only: non-cross-cutting defaults refuse run/list/start" "$pp_guard_detail"; fi
+
+# One ask for the default list or, where that list is a complete cross-cutting one, its first tier
+# (gh-ocannl-3258): the default list is queried once, and the answer is --list's or
+# --referenced-only --list's, stdout, status and the order of the two verdicts included.
+pp_or_tier_check() {
+  local name want_rc want_asked want_verdicts out err rc tier list=$'@a/runtest-x\n@@runtest-root\n@a/runtest-slow-ish\n@train-dir/runtest-q'
+  local one='--for-prepush --since base' both=$'--for-prepush --since base\n--for-prepush --referenced-only --since base'
+  printf '%s\n' 'affected: verdict=cross-cutting,incomplete' >"$TMP/pp-or-both-verdict"
+  printf '%s\n' '@a/runtest-first' >"$TMP/pp-or-first-list"
+  printf '%s\n' 'affected: verdict=ok' >"$TMP/pp-or-first-verdict"
+  pp_or_detail=
+  while IFS='|' read -r name rc err tier want_rc want_asked want_verdicts out; do
+    [ "$want_asked" = one ] && want_asked=$one || want_asked=$both
+    [ "$out" = first ] && out=@a/runtest-first
+    [ "$out" = list ] && out=$list
+    : >"$TMP/pp-or-tier-$name.affected"
+    PP_AFFECTED_CALLS=$TMP/pp-or-tier-$name.affected PP_AFFECTED_OUT=$pp_out PP_AFFECTED_ERR=$err PP_AFFECTED_RC=$rc \
+      PP_TIER_OUT=$TMP/pp-or-first-list PP_TIER_ERR=$tier PP_TIER_RC=0 TMPDIR=$pp_tmp \
+      argv_probe "pp-or-tier-$name" prepush --since base --list --or-first-tier
+    pp_asked=$(cat "$TMP/pp-or-tier-$name.affected")
+    [ "$argv_rc" = "$want_rc" ] && [ -z "$argv_calls" ] && [ "$pp_asked" = "$want_asked" ] && [ "$argv_out" = "$out" ] &&
+      [ "$(sed -n 's/^affected: verdict=//p' <<<"$argv_err" | tr '\n' ' ')" = "$want_verdicts " ] && [ -z "$(pp_left)" ] || {
+      pp_or_detail="$name: exit $argv_rc; affected=$pp_asked; $argv_out; $argv_err"; return; }
+  done <<CASES
+ok|0|$pp_err|$TMP/pp-or-first-verdict|0|one|ok|list
+incomplete|3|$pp_inc_err|$TMP/pp-or-first-verdict|3|one|incomplete|list
+both|3|$TMP/pp-or-both-verdict|$TMP/pp-or-first-verdict|2|one|cross-cutting,incomplete|
+narrow|0|$pp_tier_full_err|$TMP/pp-or-first-verdict|0|both|cross-cutting ok|first
+wide|0|$pp_tier_full_err|$pp_tier_full_err|2|both|cross-cutting cross-cutting|
+CASES
+}
+pp_or_tier_check
+if [ -z "$pp_or_detail" ]; then report 0 "prepush --list --or-first-tier: one default query answers the list or its first tier";
+else report 1 "prepush --list --or-first-tier: one default query answers the list or its first tier" "$pp_or_detail"; fi
 # Each blocker has an oracle: losing full-list slow aliases or the default
 # verdict guard must turn the corresponding probe red.
 for pp_control in slow guard; do
@@ -643,6 +677,8 @@ for probe in "usage|0|build -j 2|--since BASE is required" \
              "usage|0|--since base --targets-file f|the list is affected's" \
              "usage|0|--since base build @w --referenced-only|--referenced-only belongs before the dune arguments" \
              "usage|0|--since base --referenced-only=1|is a flag and takes no value" \
+             "usage|0|--since base --or-first-tier|--or-first-tier belongs to --list" \
+             "usage|0|--since base build @w --or-first-tier|--or-first-tier belongs before the dune arguments" \
              "usage|0|--since base runtest|only dune's build takes" \
              "usage|0|--since base --cpu|fleet-worker.sh execution slot --" \
              "usage|0|--since base --list=1|is a flag and takes no value" \

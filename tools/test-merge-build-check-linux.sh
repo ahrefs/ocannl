@@ -492,7 +492,7 @@ SHIM
       [ "$mode" != plan ] || plan_args=(--plan-merge)
       FAIL_DIFF_ARGS=$diff_args FAIL_DIFF_FROM=$diff_from FAIL_DIFF_TO=$diff_to \
         FAKE_RENAME_NAMED=$TMP/ls-ren-named run "$diff_bin:$linux_bin" ${plan_args[@]+"${plan_args[@]}"}
-      if [ "$rc" = 1 ] && grep -qxF "prepush --since $range --list" "$TMP/record.tiers" &&
+      if [ "$rc" = 1 ] && grep -qxF "prepush --since $range --list --or-first-tier" "$TMP/record.tiers" &&
          has 'sweep-driver reach could not be determined' &&
          ! has 'ship-pr-merge-plan:' && ! has 'merge-build-check: passed'; then
         report 0 "Linux merge $mode refuses unread sweep-driver paths ($failure)"
@@ -508,7 +508,7 @@ SHIM
     done
     FAIL_DIFF_ARGS=$diff_args FAIL_DIFF_FROM=$diff_from FAIL_DIFF_TO=$diff_to \
       FAKE_RENAME_NAMED=$TMP/ls-ren-named run "$diff_bin:$darwin_bin" --plan-merge
-    if [ "$rc" = 1 ] && grep -qxF "prepush --since $range --list" "$TMP/record.tiers" &&
+    if [ "$rc" = 1 ] && grep -qxF "prepush --since $range --list --or-first-tier" "$TMP/record.tiers" &&
        has 'so non-Linux cannot verify whether a shell source changed' &&
        ! has 'ship-pr-merge-plan:'; then
       report 0 "Darwin merge plan refuses unread shell scope ($failure)"

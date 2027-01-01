@@ -8,6 +8,9 @@
 # evaluating shell expressions or reading merge-plan output. --list skips it.
 # The full-suite advice uses only the collected train- aliases in the full
 # list, including in first-tier mode. Refusals print it before any launch.
+# `--list --or-first-tier` is one ask for a caller that wants the default list, or the first tier
+# where that list is a complete CROSS-CUTTING one: it then answers as `--referenced-only --list`,
+# from the default list it has already read (gh-ocannl-3258). Every other verdict is `--list`'s.
 # Sourced by tools/test-run.sh from the
 # repository root, after the helpers it calls (die, opt_value, opt_flag,
 # refuse_slot_option, reject_misplaced_options, explicit_build_root,
@@ -19,12 +22,13 @@
 # EXIT trap `pp_close`.
 
 prepush_rewrite() {
-  pp_usage='prepush --since BASE|OLD..NEW [--referenced-only] [--list | [--start] [--cap N] [--test-cap N] [--expect-backend B]... [build [DUNE OPTIONS...]]]'
-  pp_base= pp_print=0 pp_mode=run pp_run_opts=() pp_tier=0
+  pp_usage='prepush --since BASE|OLD..NEW [--referenced-only] [--list | --list --or-first-tier | [--start] [--cap N] [--test-cap N] [--expect-backend B]... [build [DUNE OPTIONS...]]]'
+  pp_base= pp_print=0 pp_mode=run pp_run_opts=() pp_tier=0 pp_or_tier=0
   while [ $# -gt 0 ]; do
     case $1 in
       --since | --since=*) opt_value "a base revision" "$@"; pp_base=$opt_value; shift "$opt_shift" ;;
       --referenced-only | --referenced-only=*) opt_flag "$1"; pp_tier=1; shift ;;
+      --or-first-tier | --or-first-tier=*) opt_flag "$1"; pp_or_tier=1; shift ;;
       --list | --list=*) opt_flag "$1"; pp_print=1; shift ;;
       --start | --start=*) opt_flag "$1"; pp_mode=start; shift ;;
       --cap | --cap=* | --test-cap | --test-cap=* | --expect-backend | --expect-backend=*)
@@ -54,6 +58,9 @@ prepush_rewrite() {
     die "prepush: --list prints the list and runs nothing, so it takes no run option or dune argument
   usage: tools/test-run.sh $pp_usage"
   fi
+  [ "$pp_or_tier" = 0 ] || [ "$pp_print" = 1 ] ||
+    die "prepush: --or-first-tier belongs to --list: a launch names its first tier with --referenced-only
+  usage: tools/test-run.sh $pp_usage"
   [ $# -eq 0 ] || [ "$1" = build ] ||
     die "prepush: the list is aliases, which only dune's build takes: tools/test-run.sh $pp_usage, not $1"
   reject_misplaced_options "$@"
@@ -156,6 +163,7 @@ prepush_rewrite() {
       pp_all=$((pp_all + 1))
     done <"$pp_dir/affected"
   }
+  if [ "$pp_or_tier" = 1 ] && [ "$pp_verdict" = cross-cutting ]; then pp_tier=1; fi
   if [ "$pp_tier" = 1 ]; then
     [ "$pp_verdict" = cross-cutting ] ||
       die "prepush: --referenced-only requires a complete CROSS-CUTTING default list; not cross-cutting: the pre-push run is plain prepush --since $pp_base; nothing run"

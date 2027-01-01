@@ -28,7 +28,7 @@ if harness_leg 'a branch plan reads the selected merge and its record without bu
     FAKE_PLAN_CALLER=$R FAKE_PLAN_BASE=$1 FAKE_PLAN_HEAD=$side run "${2:-$TMP/dunebin}" --plan --base "$1"
   }
   planned() {
-    if [ "$rc" = 0 ] && [ ! -s "$TMP/record" ] && grep -qx "prepush --since $fork..$side --list" "$TMP/record.tiers" &&
+    if [ "$rc" = 0 ] && [ ! -s "$TMP/record" ] && grep -qx "prepush --since $fork..$side --list --or-first-tier" "$TMP/record.tiers" &&
        ! grep -q '^fmt ' "$TMP/record.tiers" && [ "$(git -C "$R" rev-parse HEAD)" = "$side" ] &&
        [ "$(git -C "$R" status --porcelain)" = "$before" ] && has "$2" && has "$3" &&
        [ "$(grep -c '^ship-pr-merge-plan:' "$TMP/out")" = 1 ] && grep -qxF -- "$4" "$TMP/out"; then
@@ -55,6 +55,10 @@ if harness_leg 'a branch plan reads the selected merge and its record without bu
   if has 'fixture: merge gate from the moved base'; then
     report 0 'the candidate plan uses the merge gate version the base brought'
   else report 1 'the candidate plan uses the merge gate version the base brought' "$(cat "$TMP/out")"; fi
+  FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting FAKE_REASON='x.ml (6 aliases)' plan_branch "$tip"
+  planned 'a wide first tier, which repeats the reason, leaves the default list its one reason' \
+    'tests plan: CROSS-CUTTING -- the change is CROSS-CUTTING with no narrow first tier' \
+    'tests tier: CROSS-CUTTING reason: x.ml (6 aliases)' 'ship-pr-merge-plan: unadmitted runtest'
   FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting plan_branch "$tip"
   planned 'a cross-cutting plan explains an empty first tier' \
     'tests plan: CROSS-CUTTING -- the change is CROSS-CUTTING and its first tier has no per-test alias, so the whole list is owed' \
@@ -784,7 +788,7 @@ fi
 
 if harness_leg 'the tests tier builds the list prepush prints for the head side #tiers'; then
   printf '%s\n' '@a/runtest-x' '@@runtest-root' >"$TMP/list"
-  want_ask="prepush --since $(R=$BOTH_SCRIPT range_of) --list"
+  want_ask="prepush --since $(R=$BOTH_SCRIPT range_of) --list --or-first-tier"
   FAKE_LIST=$TMP/list R=$BOTH_SCRIPT run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
 build --root . -j 4 @a/runtest-x @@runtest-root
@@ -822,15 +826,13 @@ if harness_leg 'a list that is not the whole pre-push list says what is OWED; on
   export OCANNL_TOOL_OWED_RUN_URL=$OWED_FULL
   printf '%s\n' '@a/runtest-x' >"$TMP/list"
   printf '%s\n' '@a/runtest-first' >"$TMP/tier-list"
-  ask="prepush --since $(R=$APART range_of) --list"
-  first_ask="prepush --referenced-only --since $(R=$APART range_of) --list"
+  ask="prepush --since $(R=$APART range_of) --list --or-first-tier"
   FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/tier-list R=$APART run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
-build --root . -j 4 @a/runtest-first" ] && [ "$(tiers | sed -n 2,3p)" = "$ask
-$first_ask" ] && has 'tests tier: OWED -- the change is CROSS-CUTTING, so every per-test alias past its first tier did not run here' &&
+build --root . -j 4 @a/runtest-first" ] && [ "$(tiers | sed 1d)" = "$ask" ] && has 'tests tier: OWED -- the change is CROSS-CUTTING, so every per-test alias past its first tier did not run here' &&
      has "owed-run: admitted run of 'build @runtest @train -j 4' for ${APART_HEAD:0:8} (fixture:/runs/1, writer=relay)"; then
-    report 0 'a cross-cutting change builds its first tier and says the rest is owed'
-  else report 1 'a cross-cutting change builds its first tier and says the rest is owed' "exit $rc; $(cat "$TMP/record"); $(tiers); $(cat "$TMP/out")"; fi
+    report 0 'a cross-cutting change asks once, builds its first tier and says the rest is owed'
+  else report 1 'a cross-cutting change asks once, builds its first tier and says the rest is owed' "exit $rc; $(cat "$TMP/record"); $(tiers); $(cat "$TMP/out")"; fi
   FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/tier-list FAKE_TIER_RC=2 FAKE_TIER_VERDICT=cross-cutting R=$APART run "$TMP/dunebin"
   if [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
      has 'tests tier: OWED -- the change is CROSS-CUTTING with no narrow first tier, so the whole list did not run here' &&
@@ -904,8 +906,8 @@ build --root . -j 4 @a/runtest-first" ] && has 'tests tier: OWED -- the change i
     FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/tier-list FAKE_TIER_RC=$1 FAKE_TIER_VERDICT=$2 \
       R=$APART run "$TMP/dunebin"
     { [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] && ! has 'OWED' && ! has 'tests tier passed' &&
-      has "tests tier FAILED (tools/test-run.sh prepush --referenced-only --since" &&
-      has "--list exited $1 with no verdict this script reads)"; } || bad+=" [$probe: exit $rc; $(grep 'tests tier' "$TMP/out" | tr '\n' ' ')]"
+      has "tests tier FAILED (tools/test-run.sh prepush --since" &&
+      has "--list --or-first-tier exited $1 with no verdict this script reads)"; } || bad+=" [$probe: exit $rc; $(grep 'tests tier' "$TMP/out" | tr '\n' ' ')]"
   done
   if [ -z "$bad" ]; then
     report 0 'a first tier that was not read fails the tier, never reading as a wide one'
@@ -914,7 +916,7 @@ build --root . -j 4 @a/runtest-first" ] && has 'tests tier: OWED -- the change i
   # that died before the tier answered (Codex P2). A list both cross-cutting and incomplete has
   # no first tier to ask and no status of its own, so it fails too.
   FAKE_LIST=$TMP/list FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting,incomplete FAKE_TIER_LIST=$TMP/tier-list R=$APART run "$TMP/dunebin"
-  if [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] && [ "$(tiers | grep -c referenced-only)" = 0 ] && ! has 'OWED' &&
+  if [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] && [ "$(tiers | grep -c prepush)" = 1 ] && ! has 'OWED' &&
      has 'tests tier FAILED (the change is CROSS-CUTTING and its list INCOMPLETE'; then
     report 0 'a list both cross-cutting and incomplete fails the tier, asking no first tier'
   else report 1 'a list both cross-cutting and incomplete fails the tier, asking no first tier' "exit $rc; $(tiers); $(grep 'tests tier' "$TMP/out")"; fi
@@ -925,7 +927,7 @@ build --root . -j 4 @a/runtest-first" ] && has 'tests tier: OWED -- the change i
     set -- $probe
     FAKE_LIST=$TMP/list FAKE_PREPUSH_RC=$1 FAKE_VERDICT=$2 R=$APART run "$TMP/dunebin"
     { [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
-      has "tests tier FAILED (tools/test-run.sh prepush --since" && has "--list exited $1 with no verdict this script reads)" &&
+      has "tests tier FAILED (tools/test-run.sh prepush --since" && has "--list --or-first-tier exited $1 with no verdict this script reads)" &&
       has 'affected: 7 alias(es) from 2 changed path(s)'; } || bad+=" [$probe: exit $rc; $(cat "$TMP/record")]"
   done
   if [ -z "$bad" ]; then
