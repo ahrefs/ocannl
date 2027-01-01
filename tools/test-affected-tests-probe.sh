@@ -439,6 +439,35 @@ if harness_leg 'probe library split'; then
   fi
 fi
 
+if harness_leg 'probe library stub'; then
+  # A library's first C stub (gh-ocannl-3301): dune makes an archive and a shared object of it, and
+  # both belong to that library alone. The library beside it has a test in the same directory, which
+  # only a whole-directory reading would list.
+  mkdir -p "$repo/p14/mid" "$repo/p14/t" || exit 2
+  stub14() { # [STUB-FIELD]
+    printf '(library (name stub14) (modules stub14)%s)\n(library (name other14) (modules other14))\n' "${1:-}"
+    printf '(test (name beside14) (modules beside14) (libraries other14))\n'
+  }
+  stub14 >"$repo/p14/dune"
+  printf '(library (name via14) (modules via14) (libraries stub14))\n' >"$repo/p14/mid/dune"
+  for t in direct14:stub14 through14:via14 apart14:other14; do
+    printf '(test (name %s) (modules %s) (libraries %s))\n' "${t%:*}" "${t%:*}" "${t#*:}" >>"$repo/p14/t/dune"
+    : >"$repo/p14/t/${t%:*}.ml"
+  done
+  for m in stub14 other14 beside14 mid/via14; do : >"$repo/p14/$m.ml"; done
+  git_q add -A p14 && git_q commit -qm stub-fixture || exit 2
+  users14=(@p14/t/runtest-direct14 @p14/t/runtest-through14)
+  stub14 ' (foreign_stubs (language c) (names stub14_c))' >"$repo/p14/dune"
+  : >"$repo/p14/stub14_c.c"
+  reach_control 'a first C stub reaches the users of its library, through another library too' \
+    'dll(.+)_stubs' 'unmapped(.+)_stubs' HEAD -- "${users14[@]}" -- \
+    "${users14[@]}" @p14/runtest-beside14 @p14/t/runtest-apart14
+  git_q add -A p14 && git_q commit -qm first-stub || exit 2
+  printf 'int stub14_c;\n' >"$repo/p14/stub14_c.c"
+  affected HEAD
+  expect 'an edit of that C stub reaches the same tests' 0 "${users14[@]}"
+fi
+
 if harness_leg 'moved pins beside a dune edit'; then
   # A library's dune edit is ranked by the modules it changes, also when a pin it names moved
   # with it (gh-ocannl-3208).
