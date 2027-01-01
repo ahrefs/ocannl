@@ -172,8 +172,8 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
   `tuner_fission_replay` (gh-ocannl-2896). `Ops.Round_prec` is `Low_level.Round_read`
   (gh-ocannl-2871).
 - The configuration keys `enable_device_only` and `gpu_default_seed_narrow_storage`. A leftover one
-  prints an "unknown config key" warning. With the first went `?hosted_only` and `?restore_defaults`
-  of the `all_debugs` functions (lukstafi/ocannl-staging#2539, gh-ocannl-1634).
+  prints an "unknown config key" warning. With the first went `?hosted_only` of `enable_all_debugs`
+  and `?restore_defaults` of `disable_all_debugs` (lukstafi/ocannl-staging#2539, gh-ocannl-1634).
 
 ### Fixed
 
