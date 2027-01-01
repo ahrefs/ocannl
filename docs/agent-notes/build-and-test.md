@@ -4203,6 +4203,14 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   hands `Cc_toolchain.with_temporaries` a directory that `remove` refuses. Function entries and loop
   back-edges poll too but are not swept, so a handler whose body neither allocates nor raises from C
   is invisible to the sweep.
+- An allocation made while the runtime runs a finaliser is never a point (gh-ocannl-3297). A
+  collection runs finalisers on top of the code it interrupts, so a stack predicate selects their
+  frames too, and the GPU bindings' finalisers drop every exception on purpose: such a point would
+  read as swallowed, on a GPU backend and in some runs only. The sweep asks the runtime's own flag
+  (`interrupt_sweep_stubs.c`), as no stack shows it. It therefore says nothing of a Ctrl-C delivered
+  inside a finaliser. A sweep itself started inside one (`exit_stream_teardown_child`) still sweeps
+  its whole call. A swallowed point of a sweep narrowed by `~within` or
+  `~functions` prints on stderr the stack it fired at.
 - `~within` narrows the count to the allocations whose call stack satisfies a predicate (innermost
   frame first, as `Printexc.Slot.name` spells the frames), so one function inside a large call is
   swept without re-running the call once per allocation of the rest. A closure's allocations carry

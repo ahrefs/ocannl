@@ -21,6 +21,14 @@
    first, as [Printexc.Slot.name] spells them: [Unix.open_process_out]), so one function inside a
    large call can be swept without re-running the call once per allocation of the rest.
 
+   An allocation made while the runtime runs a finaliser is never a point (gh-ocannl-3297), whatever
+   [~within] or [~functions] says of its stack. A collection runs finalisers on top of whatever code
+   it interrupts, so their frames sit on the swept call's, but what becomes of an interrupt there is
+   the finaliser's doing: the GPU bindings' finalisers drop every exception on purpose. Which
+   finalisers run, and where, depends on what earlier code left to collect. So the sweep says
+   nothing of a Ctrl-C delivered inside a finaliser. The exception is a sweep itself started inside
+   one: finalisers do not nest, so every allocation there is the call's own.
+
    A sweep ends at the first run that makes no k-th allocation, so an interrupt that breaks the next
    run's state would read as the end of the call. Where a [Break] can leave such state (a device
    stream still capturing), [count] the points in a clean, uninterrupted run first and pass them as
@@ -79,11 +87,16 @@ let selection ~counting within spec =
   in
   (within, record, missing)
 
-(* Starts sampling every allocation, handing [callback] whether [~within] selects it. *)
+external running_finaliser : unit -> bool = "ocannl_test_running_finaliser" [@@noalloc]
+
+(* Starts sampling every allocation, handing [callback] whether it is the call's own and [~within]
+   selects it. The flag is read when the callback runs, which is where its exception lands. *)
 let track within callback =
   let callstack_size = if Option.is_some within then 64 else 0 in
+  let started_in_finaliser = running_finaliser () in
   let selected (allocation : Stdlib.Gc.Memprof.allocation) =
-    Option.value_map within ~default:true ~f:(fun within ->
+    (started_in_finaliser || not (running_finaliser ()))
+    && Option.value_map within ~default:true ~f:(fun within ->
         within (frame_names allocation.callstack))
   in
   let on_allocation allocation = callback ~selected allocation in
@@ -129,9 +142,11 @@ type 'a point_result = {
 (* Which handler dropped the interrupt is readable only off the stack it fired at. *)
 let report_swallowed ~case ~k r =
   if r.fired && not r.escaped then
-    Stdio.eprintf "interrupt_sweep%s point %d swallowed: %s, fired at: %s\n%!" case k
+    Stdio.eprintf "interrupt_sweep%s point %d swallowed: %s, %s\n%!" case k
       (match r.outcome with Ok _ -> "Ok" | Error exn -> Exn.to_string exn)
-      (String.concat ~sep:" < " r.fired_at)
+      (match r.fired_at with
+      | [] -> "no stack taken without ~within or ~functions"
+      | frames -> "fired at: " ^ String.concat ~sep:" < " frames)
 
 let run_point ?within ?(after = fun ~fired_at:_ -> true) ~k f =
   let seen = ref 0 and fired = ref false and armed = ref false and fired_at = ref [] in
