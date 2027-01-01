@@ -662,8 +662,9 @@ harness_scratch() { # scratch prefix
     echo "could not create a temporary directory under ${TMPDIR:-/tmp}" >&2
     exit 2
   fi
-  # Absolute, so that a leg in another directory finds it under a relative TMPDIR.
-  harness_scratch_dir=$(CDPATH= cd -- "$TMP" && pwd) || exit 2
+  # Absolute under a relative TMPDIR too: a leg may change directory.
+  case $TMP in /* | [A-Za-z]:[\\/]*) ;; *) TMP=$(CDPATH= cd -- "$TMP" && pwd) || exit 2 ;; esac
+  harness_scratch_dir=$TMP
   harness_catch_missing_commands
   # INT and TERM are trapped BEFORE EXIT, and the order is load-bearing
   # (gh-ocannl-2242). Setting an EXIT trap makes Bash install its own deferring
