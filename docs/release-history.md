@@ -638,9 +638,9 @@ measured one at a time are under *Measured* below.
 
 ### Upgrading from 1.2.1
 
-Read the first table even if your program compiles: these changes give no error. Each row of it,
-and each message quoted below, was checked by running the same program on 1.2.1 and on `master`,
-on the `cc` backend.
+Read the first table even if your program compiles: these changes give no error, and the table lists
+only the cases we know of. Each row of it, and each message quoted below, was checked by running the
+same program on 1.2.1 and on `master`, on the `cc` backend.
 
 **1. Programs that still compile and give different numbers**
 
