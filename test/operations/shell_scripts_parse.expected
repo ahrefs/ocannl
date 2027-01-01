@@ -819,6 +819,7 @@ tools/comment-only-check.sh parses: true
 tools/credential-env.sh parses: true
 tools/cuda-native-ptx-rerun.sh parses: true
 tools/cuda-tf32-parity.sh parses: true
+tools/dependency-candidate.sh parses: true
 tools/device-memory-load.sh parses: true
 tools/device-probe.sh parses: true
 tools/draw-pins-diff.sh parses: true
@@ -902,6 +903,8 @@ tools/test-comment-only-check.sh uses the shared harness contract: true
 tools/test-comment-only-check.sh parses: true
 tools/test-compare-bounded-outcomes.sh uses the shared harness contract: true
 tools/test-compare-bounded-outcomes.sh parses: true
+tools/test-dependency-candidate.sh uses the shared harness contract: true
+tools/test-dependency-candidate.sh parses: true
 tools/test-device-memory-load.sh uses the shared harness contract: true
 tools/test-device-memory-load.sh parses: true
 tools/test-draw-pins-diff.sh uses the shared harness contract: true

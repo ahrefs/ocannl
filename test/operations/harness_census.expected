@@ -303,6 +303,13 @@ tools/test-compare-bounded-outcomes.sh	scripts/harness-support.sh
 tools/test-compare-bounded-outcomes.sh	tools/compare-bounded-outcomes.py
 tools/test-compare-bounded-outcomes.sh	tools/opam-env.sh
 tools/test-compare-bounded-outcomes.sh	tools/test-compare-bounded-outcomes.sh
+tools/test-dependency-candidate.sh	scripts/harness-support.sh
+tools/test-dependency-candidate.sh	tools/credential-env.sh
+tools/test-dependency-candidate.sh	tools/dependency-candidate.sh
+tools/test-dependency-candidate.sh	tools/device-probe.sh
+tools/test-dependency-candidate.sh	tools/opam-env.sh
+tools/test-dependency-candidate.sh	tools/scratch-worktree.sh
+tools/test-dependency-candidate.sh	tools/test-dependency-candidate.sh
 tools/test-device-memory-load.sh	benchmarks/bench_venv.py	declares	-
 tools/test-device-memory-load.sh	benchmarks/cell_group.py	declares	-
 tools/test-device-memory-load.sh	scripts/harness-support.sh

@@ -2598,7 +2598,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   environment is applied, since a switch's environment updates could set one too:
   `tools/test-run.sh` scrubs at startup and again in `select_dune` after sourcing
   `tools/opam-env.sh`; `tools/promote.sh` and `tools/dune-quiet.sh` after their own opam-env
-  fallback; `tools/api-drift.sh`, `tools/ppx-output-diff.sh`, `tools/draw-pins-diff.sh` and `tools/codegen-corpus-diff.sh` at startup; `tools/ci-shard.sh` in the subshells of its `dune show`
+  fallback; `tools/api-drift.sh`, `tools/ppx-output-diff.sh`, `tools/draw-pins-diff.sh`, `tools/codegen-corpus-diff.sh` and `tools/dependency-candidate.sh` at startup; `tools/ci-shard.sh` in the subshells of its `dune show`
   calls; `tools/fmt-check.sh` at startup and inside each `opam exec` of its default command (the
   formatter, then the scans); `tools/sweep.sh` starts
   every leg's dune as `opam exec -- sh -c <scrub; exec "$@"> dune ...` (`switch_dune_cmd`), in the
@@ -5516,6 +5516,17 @@ scratch prefix before proposing a pin (gh-ocannl-1946); do not run `opam pin`, `
 build dependencies are already installed in the active switch, and uses macOS-only `metal` as the
 example. It checks source compatibility with the current compiler and dependencies, not an opam
 solver transaction or runtime correctness. Missing prerequisites need separate coordination.
+
+**For `cudajit`, `hipjit` and `metal` one command per machine does all of it** (gh-ocannl-3240):
+`tools/dependency-candidate.sh --out "$scratch/candidate" cudajit <commit>`, from the committed
+consumer checkout, on a box with the package's device and in a GPU slot. It builds master and the
+consumer against the candidate, prints the table for the PR, and exits 1 when a check fails or was
+not made, a path of the package outside the prefix included; its header lists the checks. Master's
+copies may differ there, the consumer's may not: copy the interfaces from the prefix it leaves,
+`$scratch/candidate/prefix`, commit them and run it again. Run the tests the change affects against
+that prefix too. Harness: `tools/test-dependency-candidate.sh`. The steps by hand follow, for
+another package and for reading what the tool reports. In lukstafi/ocannl-staging#3328 three of them
+were left out, and only the review noticed.
 
 Run these commands in one Bash or zsh session; replace the source URL/ref and package name for
 another dependency. Keep scratch outside all active checkouts, use absolute paths, and run each

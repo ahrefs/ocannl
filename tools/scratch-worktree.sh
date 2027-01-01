@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The scratch directory and throwaway worktree of the tools that build two revisions and compare
 # them: codegen-corpus-diff.sh, draw-pins-diff.sh, ppx-output-diff.sh and tuner-trace-parity.sh
-# (gh-ocannl-3214). Sourced, never executed. The caller has defined `die`, $me (its name) and $repo
-# (the repository's top level), and calls from its main shell:
+# (gh-ocannl-3214); and of dependency-candidate.sh, which builds two against one package. Sourced,
+# never executed. The caller has defined `die`, $me (its name) and $repo (the repository's top
+# level), and calls from its main shell:
 #   scratch_worktree_open               make the directory $tmp, name the tree's path $wt, arm the
 #                                       traps that remove both
 #   scratch_worktree_checkout ROLE SHA  check SHA out at $wt: a new worktree, or the one there moved
