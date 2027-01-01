@@ -37,8 +37,11 @@
 # above, or a candidate that does not resolve, build or install.
 #
 # Boundary: the three packages above, which have a backend and a stand-in; the recipe's text is for
-# any other. It reads paths as dune prints them for an opam or `dune install` layout, `.../lib/PACKAGE`.
-# It installs nothing outside DIR, promotes nothing, and runs no test but the stand-in check: the
+# any other. Of the commands dune prints, those that name `lib/PACKAGE` are read, and one form of them
+# is accepted: no quote and no backslash, and each argument, split at white space, that names
+# `lib/PACKAGE` starts with the prefix and a slash and has no `..` component. Any other form is
+# refused. Not seen: a symbolic link in the prefix that leads out of it, and a package reached by a
+# path without `lib/PACKAGE`. The tool installs nothing outside DIR, promotes nothing, and runs no test but the stand-in check: the
 # tests the change affects are to be run against the same prefix, which is why DIR stays.
 # On a fleet box run it in a GPU slot (`fleet-worker.sh execution slot --`, without --cpu): it
 # queries the device. The worktree and both builds go under TMPDIR, else /var/tmp
@@ -109,7 +112,7 @@ fi
 
 [ ! -e "$out" ] || die "--out $out already exists: a candidate's prefix must be a fresh one"
 mkdir -p "$out" && out=$(CDPATH= cd -- "$out" && pwd -P) || die "cannot create $out"
-# The prefix is an element of OCAMLPATH and is looked for in dune's printed commands.
+# OCAMLPATH splits at a colon, and dune quotes other characters, a form package_paths refuses.
 case $out in *[!A-Za-z0-9/._+@,=-]*) die "--out $out: use letters, digits and /._+@,=- only" ;; esac
 prefix=$out/prefix
 git clone --quiet --no-checkout "$source" "$out/dependency" || die "cannot clone $source"
@@ -142,30 +145,29 @@ fail() { failed=1; echo "$me: NOT OK: $*" >&2; }
 # cell TREE CHECK TEXT: what the check found, for the table. One never set is a check never made.
 cell() { printf -v "cell_$1_$2" '%s' "$3"; }
 
-# package_paths FILE: one `compile PATH`, `link PATH` or `outside PATH` line for each path through a
-# lib/$pkg directory that the commands in FILE name; a link's search paths are no evidence of what
-# it linked, so only its archives are named. Each `/lib/$pkg` is judged by the text before it, which
-# must be the prefix as a whole path: one in a quoted path, or in a form not foreseen, is outside.
+# package_paths FILE: what the commands in FILE that name lib/$pkg say, one line each: `compile PATH`
+# and `link PATH`, arguments in the prefix, a link's search paths left out, as they are no evidence of
+# what it linked; `outside ARGUMENT`; and `unread Running[N]`, a command with a quote or a backslash.
+# Without those, white space is the only separator, so no part of a directory's name can pass for the
+# start of an argument (the header's boundary states the form).
 package_paths() {
   perl -e '
     my ($pkg, $backend, $prefix, $file) = @ARGV;
+    my $named = qr{(?<![\w.-])lib/\Q$pkg\E(?![\w.-])};
     my %seen;
     open my $log, "<", $file or die "$file: $!\n";
     while (my $line = <$log>) {
-      next unless $line =~ /^Running\[/;
-      my @kinds;
-      push @kinds, "compile" if $line =~ m{ -o arrayjit/lib/\.${backend}_backend\.objs/\S+/${backend}_backend\.cm[iox]\b};
-      push @kinds, "link" if $line =~ m{ -o bin/device_props\.exe\b};
-      while ($line =~ m{/lib/\Q$pkg\E(?![\w.-])}g) {
-        my ($before, $after) = (substr($line, 0, $-[0]), substr($line, $-[0]));
-        my $quoted = ($before =~ tr/\x27//) % 2;
-        my ($rest) = $quoted ? $after =~ /^([^\x27\n]*)/ : $after =~ /^([^\s\x27"()]*)/;
-        if ($before =~ m{(?:^|[\s\x27"=:,]|-[IL])\Q$prefix\E$}) {
-          $seen{"$_ $prefix$rest"} = 1 for grep { $_ eq "compile" || $rest =~ /\.cmxa$/ } @kinds;
-        } else {
-          my ($start) = $quoted ? $before =~ /([^\x27]*)$/ : $before =~ /([^\s\x27"()]*)$/;
-          $seen{"outside $start$rest"} = 1;
-        }
+      next unless $line =~ $named && $line =~ /^(Running\[\d*\])/;
+      my $command = $1;
+      if ($line =~ /[\x27"\\]/) { $seen{"unread $command"} = 1; next }
+      # The parenthesis that closes the whole command.
+      $line =~ s/\)\s*$//;
+      my $compile = $line =~ m{ -o arrayjit/lib/\.${backend}_backend\.objs/\S+/${backend}_backend\.cm[iox]\b};
+      my $link = $line =~ m{ -o bin/device_props\.exe\b};
+      for my $arg (grep { $_ =~ $named } split " ", $line) {
+        if ($arg !~ m{^\Q$prefix\E/} || $arg =~ m{/\.\.(?:/|$)}) { $seen{"outside $arg"} = 1; next }
+        $seen{"compile $arg"} = 1 if $compile;
+        $seen{"link $arg"} = 1 if $link && $arg =~ /\.cmxa$/;
       }
     }
     print "$_\n" for sort keys %seen;
@@ -222,6 +224,11 @@ tree_checks() { # TREE SHA
     cell "$tree" "$kind" "${paths:-none}"
     [ -n "$paths" ] || fail "$tree: no $kind command names $prefix/lib/$pkg ($log)"
   done
+  if grep -q '^unread ' "$out/$tree.paths"; then
+    paths=$(sed -n 's/^unread //p' "$out/$tree.paths" | paste -sd ' ' -)
+    fail "$tree: commands naming lib/$pkg with a quote or a backslash, which are not read: $paths ($log)"
+    cell "$tree" compile "NOT READ: $paths"
+  fi
   if grep -q '^outside ' "$out/$tree.paths"; then
     paths=$(sed -n 's/^outside //p' "$out/$tree.paths" | paste -sd ' ' -)
     fail "$tree: paths outside the prefix: $paths"

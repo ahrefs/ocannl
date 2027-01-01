@@ -70,6 +70,12 @@ case $args in
       space) compile="$compile -I '/old switch/lib/cudajit/cuda'" ;;
       paren) link="$link '/old(1)/lib/cudajit/cuda/cuda.cmxa'" ;;
       nested) other="$lib -I /old$lib" ;;
+      quoted) compile="$compile -I '/old $lib/cuda'" ;;
+      backslash) other='/old\\dir/lib/cudajit/nvrtc' ;;
+      equals) compile="$compile -I /old=$lib/cuda" ;;
+      option) link="$link /old-I$lib/cuda/cuda.cmxa" ;;
+      parent) compile="$compile -I ${lib%/lib/cudajit}/../old/lib/cudajit/cuda" ;;
+      sibling) compile="$compile -I ${lib%/lib/cudajit}2/lib/cudajit/cuda" ;;
       absent) compile=/usr/lib/ctypes ;;
       build) rc=1 ;;
       alert) echo 'Alert deprecated: Cuda.old' ;;
@@ -166,9 +172,15 @@ refuses() {
 compile|master: paths outside the prefix: $DC_SWITCH/cuda
 link|consumer: paths outside the prefix: $DC_SWITCH/cuda/cuda.cmxa
 other|consumer: paths outside the prefix: $DC_SWITCH/nvrtc
-space|master: paths outside the prefix: /old switch/lib/cudajit/cuda
-paren|consumer: paths outside the prefix: /old(1)/lib/cudajit/cuda/cuda.cmxa
+space|master: commands naming lib/cudajit with a quote or a backslash, which are not read: Running[1]
+paren|consumer: commands naming lib/cudajit with a quote or a backslash, which are not read: Running[3]
+quoted|master: commands naming lib/cudajit with a quote or a backslash, which are not read: Running[1]
+backslash|master: commands naming lib/cudajit with a quote or a backslash, which are not read: Running[2]
 nested|consumer: paths outside the prefix: /old/
+equals|master: paths outside the prefix: /old=/
+option|consumer: paths outside the prefix: /old-I/
+parent|master: paths outside the prefix: $TMP/out-
+sibling|consumer: paths outside the prefix: $TMP/out-
 commit|master-build: $DC_LOGS/run.
 dirty|consumer-standin: $DC_LOGS/run.
 absent|master: no compile command names
@@ -204,6 +216,7 @@ left_out() { # the negative control of the table's own check: a tree is not buil
 }
 no_evidence() {
   fixture || return
+  local odd
   run old dataprep pin
   expect "another package" 2 "$err" "PACKAGE is cudajit, hipjit or metal"
   run old cudajit absent
@@ -213,6 +226,10 @@ no_evidence() {
   runs=$((runs - 1))
   run old cudajit pin
   expect "a prefix that is not fresh" 2 "$err" "already exists"
+  for odd in 'a b' 'a\b' "a'b" 'a(b' 'a:b'; do
+    run old --out "$TMP/$odd" cudajit pin
+    expect "a prefix with a character of '$odd'" 2 "$err" "use letters, digits and"
+  done
   echo edited >"$R/stand-in"
   run old cudajit pin
   expect "an uncommitted consumer" 2 "$err" "has uncommitted changes"
