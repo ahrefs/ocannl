@@ -18,7 +18,7 @@
 # affected-reads: */ocannl_config */*/ocannl_config */*/*/ocannl_config */*/*/*/ocannl_config --only '^57:'
 # affected-reads: test/config/ocannl_read_config.ml test/config/ocannl_slot_kind.ml --only '^58:'
 #
-# Groups: #width (29-34, 48, 49, 50, 51, 64, 52), #slot (53, 54, 55, 56, 57, 58, 93, 78, 88), #hermetic (70).
+# Groups: #width (29-34, 48, 49, 50, 51, 64, 52), #slot (53, 54, 55, 56, 133, 57, 58, 93, 78, 88), #hermetic (70).
 #
 # Legs:
 #  29. the dxg width cap is injected, announced on stderr, written into the run
@@ -79,6 +79,10 @@
 #      a batch admitted inside a measurement hold is admitted, its red still FAIL.
 #  56. no probe, OCANNL_TOOL_FLEET_WORKER=none, and repeat all run dune directly;
 #      a stale first skill tree does not hide a second that answers the probe.
+# 133. `run`, `start`, `fresh` and `repeat`, a run refused before it asks dune
+#      to build and one the slot refuses record the box's fleet name in `box`,
+#      no later than `exit`; where no fleet-worker.sh names the box, whatever
+#      the environment says, there is no `box`.
 #  57. every tracked ocannl_config naming a backend is one the backends are
 #      read from.
 #  58. the readers batch-backends.sh builds are test/config's: ocannl_read_config
@@ -904,6 +908,49 @@ else
 fi
 }
 harness_leg_run '56: no slot where the fleet cannot give one safely #slot' leg_56
+
+# Leg 133: the record names its box as the fleet does (gh-ocannl-3299), for
+# every verb that leaves one and for a run refused early or by the slot. The
+# negative half sets FLEET_LOCAL_BOX, so a name taken from the environment or
+# the host where the fleet gave none is caught.
+leg_133() {
+box_label="record: box holds the box's fleet name, written before exit"
+box_none_label="record: no box where the fleet does not name it"
+box_detail=
+box_check() { # TAG WANTED-STATUS -- the record of the last probe, by the status in its `exit`
+  [ -z "$box_detail" ] || return 0
+  { [ -n "$argv_dir" ] && [ "$(cat "$argv_dir/exit" 2>/dev/null)" = "$2" ] &&
+      [ "$(cat "$argv_dir/box" 2>/dev/null)" = fakebox ] && ! [ "$argv_dir/box" -nt "$argv_dir/exit" ]; } ||
+    box_detail="$1: run ${argv_dir:-<none>}: exit $(cat "$argv_dir/exit" 2>&1) (want $2); box: $(cat "$argv_dir/box" 2>&1); $argv_out$argv_err"
+}
+slot_probe box-run hold cc cc run build @cheap
+box_check run 0
+slot_probe box-start hold cc cc start build @cheap
+OCANNL_TOOL_TEST_RUNS=$TMP/argv-runs-box-start "$repeat_root/tools/test-run.sh" wait last --timeout 30 >/dev/null 2>&1
+box_check start 0
+slot_probe box-repeat hold cc cc repeat 2 build @cheap
+box_check repeat 0
+slot_probe box-fresh hold cc cc fresh @al/runtest-yes
+box_check fresh 0
+mkdir -p "$repeat_root/al"
+printf '(rule (alias runtest-yes) (action (progn)))\n' >"$repeat_root/al/dune"
+printf '%s\n' . 'al runtest-yes' >"$TMP/box.aliases"
+REPEAT_TEST_ALIASES=$TMP/box.aliases slot_probe box-alias hold cc cc run build @al/runtest-no_such
+box_check 'an unknown alias' 2
+slot_probe box-refused refuse cc cc run build @cheap
+box_check 'a refused slot' 1
+if [ -z "$box_detail" ]; then report 0 "$box_label"; else report 1 "$box_label" "$box_detail"; fi
+
+box_detail=
+FLEET_LOCAL_BOX=elsewhere slot_probe box-noprobe noprobe cc cc run build @cheap
+{ [ "$argv_rc" = 0 ] && [ -f "$argv_dir/exit" ] && [ ! -e "$argv_dir/box" ]; } ||
+  box_detail="no probe: exit $argv_rc; box: $(cat "$argv_dir/box" 2>&1)"
+FLEET_LOCAL_BOX=elsewhere OCANNL_TOOL_FLEET_WORKER=none argv_probe box-off run build @cheap
+{ [ "$argv_rc" = 0 ] && [ -f "$argv_dir/exit" ] && [ ! -e "$argv_dir/box" ]; } ||
+  box_detail="$box_detail${box_detail:+; }none: exit $argv_rc; box: $(cat "$argv_dir/box" 2>&1)"
+if [ -z "$box_detail" ]; then report 0 "$box_none_label"; else report 1 "$box_none_label" "$box_detail"; fi
+}
+harness_leg_run '133: the record names its box as the fleet does #slot' leg_133
 
 # Leg 57: the configurations the backends are read from are the ones that set
 # a backend. Every tracked `ocannl_config` naming one must sit in one of

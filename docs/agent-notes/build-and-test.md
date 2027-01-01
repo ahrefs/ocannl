@@ -2480,6 +2480,13 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   (gh-ocannl-3189), except under the merge build, whose output ship-pr compares literally with
   a build of another commit. Legs 59–63 of `tools/test-test-run.sh` pin
   clean, dirty, an inherited `GIT_DIR`, the absent cases and that mid-record commit.
+- **A run directory names its box** (gh-ocannl-3299): `box` holds the fleet name that `execution
+  slot --probe` gives, the spelling the fleet's own slot records use, so ship-pr's `pr-review.sh
+  run-evidence <run dir>` prints a whole evidence line and nobody types the box. `_resolve` writes it
+  ahead of every refusal, for `run`, `start`, `fresh`, `prepush` and `repeat` alike. It is optional,
+  like `head`: absent where no fleet-worker.sh names the box (CI, a machine outside the fleet,
+  `OCANNL_TOOL_FLEET_WORKER=none`) and for a run ended before the probe answered; no hostname stands
+  in for it. Leg 133 of `tools/test-test-run.sh` pins it.
 - **A checkout with unmerged paths is refused: `UNMERGED REFUSED`, exit 2, nothing ran**
   (gh-ocannl-1991). Mid-merge or mid-rebase, HEAD is one side of an operation still in progress, so
   a verdict's `source:` commit would name a tree that is not what ran — and `dune build @check`
