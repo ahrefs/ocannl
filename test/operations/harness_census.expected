@@ -137,6 +137,7 @@ tools/test-action-durations.sh	tools/dune_trace_csexp.py	declares	-
 tools/test-action-durations.sh	tools/opam-env.sh
 tools/test-action-durations.sh	tools/test-action-durations.sh
 tools/test-affected-tests-backends.sh	scripts/harness-support.sh
+tools/test-affected-tests-backends.sh	tools/affected-control-anchors.pl
 tools/test-affected-tests-backends.sh	tools/affected-tests.sh
 tools/test-affected-tests-backends.sh	tools/dune-sexp.pl
 tools/test-affected-tests-backends.sh	tools/opam-env.sh
@@ -144,6 +145,7 @@ tools/test-affected-tests-backends.sh	tools/test-affected-tests-backends.sh
 tools/test-affected-tests-backends.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-harness.sh	@declarations	declares	--only '^(isolated test addition|changed declarations of this repository)$'
 tools/test-affected-tests-harness.sh	scripts/harness-support.sh
+tools/test-affected-tests-harness.sh	tools/affected-control-anchors.pl
 tools/test-affected-tests-harness.sh	tools/affected-tests.sh
 tools/test-affected-tests-harness.sh	tools/checkout-record.sh
 tools/test-affected-tests-harness.sh	tools/dune-sexp.pl
@@ -153,12 +155,14 @@ tools/test-affected-tests-harness.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-harness.sh	tools/test-affected-tests-harness.sh
 tools/test-affected-tests-harness.sh	tools/test-harnesses.sh
 tools/test-affected-tests-probe-controls.sh	scripts/harness-support.sh
+tools/test-affected-tests-probe-controls.sh	tools/affected-control-anchors.pl
 tools/test-affected-tests-probe-controls.sh	tools/affected-tests.sh
 tools/test-affected-tests-probe-controls.sh	tools/dune-sexp.pl
 tools/test-affected-tests-probe-controls.sh	tools/opam-env.sh
 tools/test-affected-tests-probe-controls.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-probe-controls.sh	tools/test-affected-tests-probe-controls.sh
 tools/test-affected-tests-probe.sh	scripts/harness-support.sh
+tools/test-affected-tests-probe.sh	tools/affected-control-anchors.pl
 tools/test-affected-tests-probe.sh	tools/affected-tests.sh
 tools/test-affected-tests-probe.sh	tools/dune-sexp.pl
 tools/test-affected-tests-probe.sh	tools/opam-env.sh
@@ -167,6 +171,7 @@ tools/test-affected-tests-probe.sh	tools/pin-depends.pl	declares	--only '^moved 
 tools/test-affected-tests-probe.sh	tools/test-affected-tests-common.sh
 tools/test-affected-tests-probe.sh	tools/test-affected-tests-probe.sh
 tools/test-affected-tests-reader.sh	scripts/harness-support.sh
+tools/test-affected-tests-reader.sh	tools/affected-control-anchors.pl
 tools/test-affected-tests-reader.sh	tools/affected-tests.sh
 tools/test-affected-tests-reader.sh	tools/dune-sexp.pl
 tools/test-affected-tests-reader.sh	tools/dune-sexp.pl	declares	-
@@ -184,6 +189,7 @@ tools/test-affected-tests-repository.sh	scripts/fake-dune-prelude.sh
 tools/test-affected-tests-repository.sh	scripts/harness-support.sh
 tools/test-affected-tests-repository.sh	tensor/dune
 tools/test-affected-tests-repository.sh	test/operations/scan_case_stubs/*	declares	--only '^harness legs of this repository$'
+tools/test-affected-tests-repository.sh	tools/affected-control-anchors.pl
 tools/test-affected-tests-repository.sh	tools/affected-tests.sh
 tools/test-affected-tests-repository.sh	tools/checkout-record.sh
 tools/test-affected-tests-repository.sh	tools/credential-env.sh
@@ -200,6 +206,7 @@ tools/test-affected-tests-repository.sh	tools/test-typecheck-scan-cases.sh
 tools/test-affected-tests-repository.sh	tools/typecheck-scan-cases.sh
 tools/test-affected-tests-runner.sh	scripts/harness-support.sh
 tools/test-affected-tests-runner.sh	scripts/process-group.sh
+tools/test-affected-tests-runner.sh	tools/affected-control-anchors.pl
 tools/test-affected-tests-runner.sh	tools/affected-tests.sh
 tools/test-affected-tests-runner.sh	tools/batch-backends.sh
 tools/test-affected-tests-runner.sh	tools/box-jobs.sh
@@ -227,6 +234,7 @@ tools/test-affected-tests-runner.sh	tools/test-affected-tests-runner.sh
 tools/test-affected-tests-runner.sh	tools/test-run.sh
 tools/test-affected-tests-sources.sh	@declarations	declares	--only '^source-only reach$'
 tools/test-affected-tests-sources.sh	scripts/harness-support.sh
+tools/test-affected-tests-sources.sh	tools/affected-control-anchors.pl
 tools/test-affected-tests-sources.sh	tools/affected-tests.sh
 tools/test-affected-tests-sources.sh	tools/dune-sexp.pl
 tools/test-affected-tests-sources.sh	tools/opam-env.sh

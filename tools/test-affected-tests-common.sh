@@ -37,6 +37,8 @@
 # or FROM == TO, removes the scratch mutant, and names the control and anchor
 # in its report diagnostic (gh-ocannl-2967). Every member's controls go through
 # it; the 'mutant anchor static checks' leg (the reader member) pins it for all.
+# tools/test-affected-tests.sh --check-anchors asks it ahead of the legs, from the
+# text of the calls, in the forms tools/affected-control-anchors.pl lists (gh-ocannl-3291).
 #
 # The fixture mirrors the shapes the three CI catches of gh-ocannl-1235 had: a
 # library module reached from tests in other directories through a chain of
@@ -410,21 +412,8 @@ run_affected_mutant() { # LABEL FROM TO [--edit FROM TO]... [--noop-refuses REAS
     report 1 "$label" 'the fixture does not ignore the scratch mutant'
     return 1
   fi
-  if ! perl -0777 -e '
-    my ($path, $noop) = splice @ARGV, 0, 2;
-    open my $reader, "<", $path or die "cannot open $path: $!\n";
-    my $text = <$reader>;
-    while (@ARGV) {
-      my ($from, $to) = splice @ARGV, 0, 2;
-      die "empty mutant anchor\n" if $from eq "";
-      die "no-op mutant edit: FROM and TO are identical [$from]\n" if $from eq $to;
-      my $replacement = $noop ? $from : $to;
-      my $count = $text =~ s/\Q$from\E/$replacement/g;
-      die "expected one match for [$from], got ", $count || 0, "\n" unless $count == 1;
-    }
-    print $text or die "cannot write mutant: $!\n";
-    close STDOUT or die "cannot close mutant: $!\n";
-  ' "$repo/tools/affected-tests.sh" "$self_check" "${edits[@]}" >"$mutant" 2>"$err"; then
+  if ! perl "$HERE/affected-control-anchors.pl" --mutate \
+    "$repo/tools/affected-tests.sh" "$self_check" "${edits[@]}" >"$mutant" 2>"$err"; then
     rm -f -- "$mutant"
     report 1 "$label" "could not construct the scratch mutant: $(tr '\n' ' ' <"$err" | sed 's/ *$//')"
     return 1
@@ -453,7 +442,7 @@ report_mutant() { # RC LABEL [DETAIL]: 1 means the oracle rejected the result, 2
   elif [ "$1" = 1 ]; then
     report 0 "self-check: $2 (no-op rejected)"
   else
-    report 1 "self-check: $2" 'the control accepted a no-op mutant'
+    report 1 "self-check: $2" 'a no-op mutant passed this control'
   fi
 }
 expect() { expect_aliases report "$@"; }
@@ -476,18 +465,17 @@ expect_aliases() { # REPORTER LABEL RC ALIAS... : the exact list, in any order, 
     "$reporter" 1 "$label" "exit $rc (want $want_rc); got [$(tr '\n' ' ' <"$out")] want [$(tr '\n' ' ' <"$TMP/want")]; stderr: $(tr '\n' '|' <"$err")"
   fi
 }
-control() { # [--stops REASON] LABEL FROM TO ARGS... -- WANT...: --stops, a cut whose mutant must refuse (exit 2, REASON)
-  local stops=
-  if [ "$1" = --stops ]; then stops=$2; shift 2; fi
-  local label="negative control: $1" from=$2 to=$3
+control() { # LABEL FROM TO [--stops REASON] ARGS... -- WANT...: --stops, a cut whose mutant must refuse (exit 2, REASON)
+  local label="negative control: $1" from=$2 to=$3 stops=
   shift 3
+  if [ "$1" = --stops ]; then stops=$2; shift 2; fi
   local args=()
   while [ "$1" != -- ]; do args+=("$1"); shift; done
   shift
   # WANT is the shipping list: one stale here would pass a no-op mutant (gh-ocannl-2356).
   affected "${args[@]}"
   expect "$label (the shipping list)" 0 "$@"
-  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return
+  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return # anchors: from the caller
   printf '%s\n' "$@" | sort >"$TMP/want"
   sort "$out" >"$TMP/got"
   # A mutant that stops before its verdict trailer (a cut that breaks the
@@ -522,7 +510,7 @@ reach_control() { # LABEL FROM TO ARGS... -- SHIPPING... -- MUTANT...
   fi
   affected "${args[@]}"
   expect "$label (the shipping list)" 0 ${ship[@]+"${ship[@]}"}
-  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return
+  run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return # anchors: from the caller
   expect_mutant "$label" 0 "$@"
 }
 reached_by_core='@t1/runtest-t_core @t1/runtest-t_mid @t1/runtest-t_mid-blind @t2/runtest-gen-v1 @t2/runtest-needs_pkg @t2/runtest-orphan @t2/runtest-pkg @t2/runtest-scan @t2/runtest-scenario_x @t2/slow-gen

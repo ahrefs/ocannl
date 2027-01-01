@@ -8,6 +8,7 @@
 #   tools/test-affected-tests.sh --only '^explain$' # the members holding a leg whose name matches
 #   tools/test-affected-tests.sh --self-check       # every member, each control given a no-op
 #   tools/test-affected-tests.sh --self-check --jobs 4
+#   tools/test-affected-tests.sh --check-anchors    # name the controls whose quoted text moved, in seconds
 #   tools/test-affected-tests.sh --members          # list the members, and run nothing
 #   tools/test-affected-tests.sh --list-legs        # every member's legs
 #
@@ -25,6 +26,10 @@
 set -u
 # As the members set it, so that a selector's ranges match the same names here.
 export LC_ALL=C
+if [ "${1:-}" = --check-anchors ]; then
+  shift
+  exec perl "$(dirname -- "$0")/affected-control-anchors.pl" --check "$@"
+fi
 OCANNL_TOOL_AFFECTED_CONTROLS=$(mktemp "${TMPDIR:-/tmp}/affected-controls.XXXXXX") || exit 2
 export OCANNL_TOOL_AFFECTED_CONTROLS
 family_collect_controls() {

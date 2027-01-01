@@ -127,7 +127,7 @@ hcontrol() { # LABEL FROM TO ARGS... -- WANT...: the mutant runs to completion a
     return
   fi
   rm -f "$TMP/dune-called"
-  PATH=$TMP/nodune:$PATH run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return
+  PATH=$TMP/nodune:$PATH run_affected_mutant "$label" "$from" "$to" "${args[@]}" || return # anchors: from the caller
   if ! harness_reader_completed "${args[0]}"; then
     report_mutant 2 "$label" "the mutant did not complete the query; exit $rc; $(tail -n 3 "$err" | tr '\n' '|')"
   elif cmp -s "$TMP/want" "$out"; then
