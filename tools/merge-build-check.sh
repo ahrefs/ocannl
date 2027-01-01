@@ -163,9 +163,9 @@
 #            `finish_run` on success/standalone runs so a mid-build heartbeat cannot perturb
 #            ship-pr's base-alone failure comparison.
 #            A list that cannot be read at all (prepush refusing for another reason, a failed
-#            or unanswered ask of either list, a list both cross-cutting and incomplete, of
-#            which no first tier can be asked, a HEAD with no two sides) fails the tier: nothing
-#            here guesses what to run. The tier also fails if the side paths cannot be read or
+#            or unanswered ask, a missing verdict of either list, a list both cross-cutting and
+#            incomplete, of which prepush answers no first tier, a HEAD with no two sides) fails the
+#            tier: nothing here guesses what to run. The tier also fails if the side paths cannot be read or
 #            decoded, because the scripts needed to determine sweep-driver reach are unknown.
 #   harness  always asked: the shell harnesses the PR's change reaches, of every group, the
 #            members four at once (SHELL_JOBS, gh-ocannl-2002): what the scheduled `Formatting`
@@ -665,7 +665,7 @@ cover_tier() {
     why="whole -- no harness reaches ${unreached[0]}, and the tests tier runs no list here to cover it"
     return
   fi
-  f=$(list_ask)
+  f=$tests_dir/ask
   for s in "${unreached[@]}"; do
     found=
     while IFS= read -r a; do
@@ -929,14 +929,6 @@ read_parents() {
   }
 }
 
-# list_ask prints the file whose text goes with $tests_dir/list: the whole ask when a cross-cutting
-# change had its first tier asked (the default list's stderr, then the tier's), else the default
-# list's. The train- names (owed_needs) and the coverage lines (cover_tier) are read from it,
-# so both describe the list this build runs.
-list_ask() {
-  if [ -f "$tests_dir/ask-first" ]; then echo "$tests_dir/ask-first"; else echo "$tests_dir/ask"; fi
-}
-
 # list_over FILE sets `over` to what the alias list in FILE exceeds of what this build runs, or to
 # nothing. Status 1: the list's cost was not read, and `tests` is unread; the program's own
 # stderr, which says why, is on this script's.
@@ -970,12 +962,14 @@ ask_tests() {
   fi
   "${BASH:-bash}" "$root/tools/test-run.sh" prepush --since "$mb..$head" --list --or-first-tier \
     >"$tests_dir/list" 2>"$tests_dir/ask" </dev/null || rc=$?
-  # One trailer is the default list's. A second is the first tier's, asked only where the default
-  # list is a complete CROSS-CUTTING one.
+  # The one trailer is the default list's. prepush states the first tier's verdict on a line of its
+  # own, where it answers from that tier: a complete CROSS-CUTTING list's.
   trailers=$(grep -c '^affected: verdict=' "$tests_dir/ask")
   verdict=$(sed -n 's/^affected: verdict=//p' "$tests_dir/ask" | head -n 1)
   tests_verdict=$verdict
-  [ "$trailers/$verdict" != 2/cross-cutting ] || tier=$(sed -n 's/^affected: verdict=//p' "$tests_dir/ask" | tail -n 1)
+  # Whole lines, so that a second one with no value is no verdict either.
+  tier=$(sed -n '/^test-run: prepush: first-tier verdict=/p' "$tests_dir/ask")
+  tier=${tier#test-run: prepush: first-tier verdict=}
   case $trailers/$rc/$verdict${tier:+/$tier} in
     1/0/ok) tests=list ;;
     1/3/incomplete) tests=list tests_incomplete=1 tests_owed='the list is INCOMPLETE (a changed path is UNMAPPED), so what that path reaches' ;;
@@ -984,29 +978,19 @@ ask_tests() {
       # other refusals too: nothing in this answer says the refusal was that one, so nothing here
       # says what to run or that running nothing is right.
       tests=unread tests_why='the change is CROSS-CUTTING and its list INCOMPLETE (a changed path is UNMAPPED), so no first tier can be asked: map the path in tools/affected-tests.sh, which tools/test-run.sh affected names as UNMAPPED' ;;
-    2/0/cross-cutting/ok)
+    1/0/cross-cutting/ok)
       if [ -s "$tests_dir/list" ] && [ "$(grep -c . "$tests_dir/list")" -gt 0 ]; then
         tests=list tests_owed='the change is CROSS-CUTTING, so every per-test alias past its first tier'
       else
         tests=owed tests_owed='the change is CROSS-CUTTING and its first tier has no per-test alias, so the whole list'
       fi ;;
-    2/3/cross-cutting/incomplete) tests=list tests_incomplete=1 tests_owed='the change is CROSS-CUTTING and its first tier INCOMPLETE (a changed path is UNMAPPED), so every per-test alias past what that tier holds' ;;
-    2/2/cross-cutting/cross-cutting | 2/2/cross-cutting/cross-cutting,incomplete)
+    1/2/cross-cutting/cross-cutting)
       tests=owed tests_owed='the change is CROSS-CUTTING with no narrow first tier, so the whole list' ;;
-    # A first tier that did not answer for itself lands here: with the default list's trailer alone,
+    # An answer without either verdict lands here: with the default list's trailer alone,
     # `cross-cutting` is that list's verdict and not a wide tier. So does any other failed query, a
     # lock refusal, or a status and a verdict that do not belong together.
     *) tests=unread tests_why="tools/test-run.sh prepush --since ${mb:0:8}..${head:0:8} --list --or-first-tier exited $rc with no verdict this script reads" ;;
   esac
-  # Past the first trailer the ask speaks of the first tier: list_ask's readers take that whole ask,
-  # and the default list's own reach and reasons are read from $tests_dir/ask.
-  if [ "$tests" != unread ] && [ "$trailers" = 2 ]; then
-    { mv "$tests_dir/ask" "$tests_dir/ask-first" &&
-      sed '/^affected: verdict=/q' "$tests_dir/ask-first" >"$tests_dir/ask"; } || {
-      tests=unread tests_why='could not split the pre-push ask'
-      return
-    }
-  fi
   # The bound's share: a list over either limit does not run, whichever answer it came from.
   if [ "$tests" = list ]; then
     list_over "$tests_dir/list" || return 0
@@ -1046,7 +1030,7 @@ owed_needs() {
   # and aliases Dune lists in this tree. Other diagnostics are not parsed as names.
   # With no names, retain the legacy affected ask as count-only protocol compatibility.
   # Normal merged and base-alone trees each ship their own pair of tools together.
-  f=$(list_ask)
+  f=$tests_dir/ask
   counted=$(sed -n -E 's/.*left off: ([0-9]+) train-.*/\1/p' "$f" | tail -n 1)
   sed -n 's/^test-run: prepush: train: //p' "$f" >"$tests_dir/train-names"
   if [ -s "$tests_dir/train-names" ]; then
@@ -1241,14 +1225,14 @@ EOF
 }
 
 # record_sweep_deps preserves exact literal-dependency lines emitted by the full or base-rename
-# `affected` queries into `$(list_ask)` for every validated sweep-driver `(script, alias)` pair
+# `affected` queries into `$tests_dir/ask` for every validated sweep-driver `(script, alias)` pair
 # scheduled in `$tests_dir/list` (run after `owed_needs` so prepush train parsing reads untouched
 # stderr). Never synthesizes a missing dependency line: a sweep-driver line without a matching
 # `named as a dependency` line from the query keeps the whole-harness fallback.
 record_sweep_deps() {
   local pair s a dep_file dep_line af found
   [ ${#sweep_pairs[@]} -gt 0 ] || return 0
-  dep_file=$(list_ask)
+  dep_file=$tests_dir/ask
   for pair in "${sweep_pairs[@]}"; do
     s=${pair%%$'\t'*}
     a=${pair#*$'\t'}
@@ -1554,7 +1538,7 @@ reach_cache_load() {
   local key=$1 line tag val
   [ -n "$reach_cache_dir" ] || return 1
   reach_cache_io load "$reach_cache_dir" "$reach_cache_implicit" "$key" "$tests_dir" || {
-    rm -f "$tests_dir/list" "$tests_dir/ask" "$tests_dir/ask-first" "$tests_dir/cache-meta"
+    rm -f "$tests_dir/list" "$tests_dir/ask" "$tests_dir/cache-meta"
     return 1
   }
   tests= tests_verdict= tests_owed= tests_why= tests_incomplete=0
@@ -1572,7 +1556,7 @@ reach_cache_load() {
       linux_leg_args) linux_leg_args=$val ;;
       need) needs+=("$val") ;;
       *)
-        rm -f "$tests_dir/list" "$tests_dir/ask" "$tests_dir/ask-first" "$tests_dir/cache-meta"
+        rm -f "$tests_dir/list" "$tests_dir/ask" "$tests_dir/cache-meta"
         return 1 ;;
     esac
   done <"$tests_dir/cache-meta"
@@ -1582,10 +1566,9 @@ reach_cache_load() {
 # reach_cache_store KEY atomically writes the successful `read_tests` result to the cache and
 # best-effort prunes expired/excess entries. Any error is ignored so caching never fails a run.
 reach_cache_store() {
-  local key=$1 has_ask_first=0
+  local key=$1
   [ -n "$reach_cache_dir" ] || return 0
-  [ ! -f "$tests_dir/ask-first" ] || has_ask_first=1
-  reach_cache_io store "$reach_cache_dir" "$reach_cache_implicit" "$key" "$tests_dir" "$has_ask_first" \
+  reach_cache_io store "$reach_cache_dir" "$reach_cache_implicit" "$key" "$tests_dir" \
     "$tests" "$tests_verdict" "$tests_incomplete" "$tests_owed" \
     "$train_why" "$linux_why" "$linux_leg_args" ${needs[@]+"${needs[@]}"} || true
 }

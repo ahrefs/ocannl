@@ -514,10 +514,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   changed path UNMAPPED) runs what it holds, and owes the suite and every `train-` alias the same
   way: the gap is `affected`'s to close, and a record covers it meanwhile. A list that cannot be read
   (a status and a verdict that do not belong together, no verdict line, a HEAD with no two sides)
-  fails the tier, and so does a first tier that did not answer for itself: that ask prints the
-  default list's trailer before the tier's, so one trailer is the default list's `cross-cutting`
-  again and not a wide tier. A list both cross-cutting and incomplete fails too, since `prepush`
-  asks no first tier of it and its refusal has the status of every other refusal. A list of more than 200 aliases (`TESTS_MAX`) does not run either and is OWED,
+  fails the tier, and so does a first tier whose verdict is missing: `affected`'s one trailer is the
+  default list's, and `prepush` states the tier's on `test-run: prepush: first-tier verdict=`, so a
+  trailer alone is the default list's `cross-cutting` and not a wide tier. A list both cross-cutting and
+  incomplete fails too, since `prepush` answers no first tier of it and its refusal has the status of
+  every other refusal. A list of more than 200 aliases (`TESTS_MAX`) does not run either and is OWED,
   a cross-cutting change's first tier included: that is the bound's share. So is a list that costs
   more than 3000 recorded CPU seconds (`TESTS_CPU_MAX`, by `tools/ci-shard.sh cost`, which sums CI's
   `WEIGHTS`): the count hid the few tests that take minutes, and 172 aliases of 4448 s overran the
@@ -7162,8 +7163,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   just before the cost limit of gh-ocannl-3194, and owes its whole list, which no loop admits, just after. Nor
   would ending that plan early save time. `affected` reads a scratch copy of the sources, so a built
   tree makes it no cheaper, and the full build reuses the reach the plan cached. Without the plan the
-  build would ask the same thing while it holds a slot. What was asked twice was the default list of a
-  CROSS-CUTTING change, and `prepush --list --or-first-tier` now asks it once, in every plan;
+  build would ask the same thing while it holds a slot. What was asked twice was the reach of a
+  CROSS-CUTTING change, once for each list, and one `affected --for-prepush` now answers both, the first tier as a count of
+  the list's leading aliases (gh-ocannl-3300): not by `--targets-out`, whose file refuses an alias that
+  `prepush` accepts and leaves off, such as a `slow-` one in a directory with a comma in its name;
   (4) `fleet-worker.sh execution loop-statement <owner/repo> cc <branch>` (discovered via
   `tools/fleet-worker-candidates.sh`, bounded by `FLEET_FETCH_TIMEOUT`, default 60 s) exits 0 with
   empty stderr and a valid closed-grammar fact set matching the repository (derived from

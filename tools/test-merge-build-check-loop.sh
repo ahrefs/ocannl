@@ -348,7 +348,6 @@ FAKEFW
     'empty first tier|2|cross-cutting|0|ok|/dev/null|0||ship-pr-merge-plan: unadmitted runtest' \
     '201-alias first tier|2|cross-cutting|0|ok|'"$TMP/ls-201"'|0||ship-pr-merge-plan: unadmitted runtest' \
     'incomplete list|3|incomplete|0|ok|'"$TMP/ls-tier"'|0||ship-pr-merge-plan: unadmitted runtest train' \
-    'incomplete first tier|2|cross-cutting|3|incomplete|'"$TMP/ls-tier"'|0||ship-pr-merge-plan: unadmitted runtest train' \
     'over-long narrow list|0|ok|0|ok|'"$TMP/ls-201"'|0||ship-pr-merge-plan: unadmitted runtest' \
     'narrow change reaching train-|0|ok|0|ok|'"$TMP/ls-tier"'|1|'"$TMP/ls-train"'|ship-pr-merge-plan: unadmitted @test/training/train-a'; do
     IFS='|' read -r ilabel iprc iver itrc itver ilist itn itnames iwant <<<"$inelig"

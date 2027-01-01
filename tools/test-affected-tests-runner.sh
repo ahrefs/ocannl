@@ -598,6 +598,75 @@ STUB
   fi
 fi
 
+if harness_leg 'first tier and default list in one ask'; then
+  # One --for-prepush ask gives what the two did (gh-ocannl-3300): the leading
+  # aliases its `first-tier` line counts, and the verdict there, are
+  # --referenced-only's list and trailer, for a cross-cutting default list with
+  # a narrow first tier and with a wide one. An incomplete list has no such line.
+  ft_label='one --for-prepush ask gives the lists and verdicts of a default and a --referenced-only ask'
+  ft_detail= ft_narrow=(lib/core.ml lib/leaf.ml lib/stubbed.ml lib/myppx.ml)
+  for ft_want in ok cross-cutting; do
+    ft_files=("${ft_narrow[@]}")
+    [ "$ft_want" = ok ] || ft_files=(dune-project)
+    affected --referenced-only --files "${ft_files[@]}"
+    trailer
+    cp "$out" "$TMP/ft-tier"; ft_tier=$verdict/$rc
+    affected --files "${ft_files[@]}"
+    trailer
+    cp "$out" "$TMP/ft-list"; ft_list=$verdict/$rc
+    affected --for-prepush --files "${ft_files[@]}"
+    trailer
+    ft_line=$(grep '^affected: first-tier ' "$err")
+    { [ "$ft_list" = cross-cutting/0 ] && [ "$ft_list" = "$verdict/$rc" ] && [ "$ft_tier" = "$ft_want/0" ] &&
+      [ "$ft_line" = "affected: first-tier count=$(wc -l <"$TMP/ft-tier" | tr -d ' ') verdict=$ft_want" ] &&
+      [ -s "$TMP/ft-tier" ] && cmp -s "$TMP/ft-list" "$out" &&
+      head -n "$(wc -l <"$TMP/ft-tier")" "$out" | cmp -s - "$TMP/ft-tier"; } ||
+      ft_detail="${ft_files[*]}: two asks gave $ft_list and $ft_tier, one gave $verdict/$rc and '$ft_line' (want $ft_want); $(tail -n 5 "$err" | tr '\n' '|')"
+  done
+  affected --for-prepush --files nowhere/ghost.ml
+  trailer
+  { [ "$rc/$verdict" = 3/incomplete ] && grep -qF 'affected: UNMAPPED: nowhere/ghost.ml' "$err" &&
+    ! grep -q '^affected: first-tier ' "$err"; } ||
+    ft_detail="incomplete: exit $rc, trailer $verdict; $(tail -n 5 "$err" | tr '\n' '|')"
+  if [ -z "$ft_detail" ]; then report 0 "$ft_label"; else report 1 "$ft_label" "$ft_detail"; fi
+  ft_label='negative control: a first tier judged by the whole list reads cross-cutting'
+  if run_affected_mutant "$ft_label" \
+      'verdict($n_first, $n_first, $n_all, 0)' 'verdict($n_first, $n_verdict_listed, $n_all, 0)' \
+      --for-prepush --files "${ft_narrow[@]}"; then
+    if alias_reader_completed && [ "$rc" = 0 ] && grep -q '^affected: first-tier count=[0-9]* verdict=cross-cutting$' "$err"; then report_mutant 0 "$ft_label"
+    else report_mutant 1 "$ft_label" "mutant exit $rc; $(tail -n 5 "$err" | tr '\n' '|')"; fi
+  fi
+  # prepush leaves off a slow- alias whose directory a targets file cannot
+  # spell, and a change reaching it still gets its list: a narrow default list,
+  # a narrow first tier and a wide one.
+  ft_label='prepush plans a change reaching an alias no targets file can name, in every form of list'
+  ft_detail=
+  # The stub prepush asks for harnesses is no part of the change.
+  printf 'exit 0\n' >"$repo/tools/test-harnesses.sh" && git_q add -A && git_q commit -qm harnesses &&
+    mkdir -p "$repo/tests,extra" || exit 2
+  cat >"$repo/tests,extra/dune" <<'DUNE'
+(rule
+ ; ocannl-backend: cc -- CPU rule in a comma-named directory
+ (alias slow-comma)
+ (action (progn)))
+DUNE
+  git_q add -A || exit 2
+  for ft_case in 'ok||0' 'cross-cutting|ok|0' 'cross-cutting|cross-cutting|2'; do
+    IFS='|' read -r ft_list ft_tier ft_rc <<<"$ft_case"
+    case $ft_list/$ft_tier in
+      cross-cutting/ok) for ft_file in "${ft_narrow[@]}"; do printf 'let ft_added = 1\n' >>"$repo/$ft_file"; done ;;
+      cross-cutting/cross-cutting) printf '; changed\n' >>"$repo/dune-project" ;;
+    esac
+    rc=0
+    (cd "$repo" && tools/test-run.sh prepush --since HEAD --list --or-first-tier) >"$out" 2>"$err" || rc=$?
+    { [ "$rc" = "$ft_rc" ] && grep -qxF "affected: verdict=$ft_list" "$err" &&
+      [ "$(sed -n 's/^test-run: prepush: first-tier verdict=//p' "$err")" = "$ft_tier" ] &&
+      grep -qxF 'test-run: prepush: slow: @tests,extra/slow-comma' "$err" && ! grep -qF slow-comma "$out"; } ||
+      { ft_detail="$ft_case: exit $rc; $(tail -n 12 "$err" | tr '\n' '|')"; break; }
+  done
+  if [ -z "$ft_detail" ]; then report 0 "$ft_label"; else report 1 "$ft_label" "$ft_detail"; fi
+fi
+
 # From here on the reader has its probe: small projects of their own.
 unset OCANNL_TOOL_AFFECTED_PROBE
 if harness_leg 'targets-out and slow- alias backends'; then
