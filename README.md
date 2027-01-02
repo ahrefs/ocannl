@@ -28,14 +28,14 @@ OCANNL is sponsored by [Ahrefs](https://ocaml.org/success-stories/peta-byte-scal
 
 ## Usage
 
-OCANNL is not in the opam repository. Run `opam update`, pin a release from its tag without installing anything, then install `neural_nets_lib`. The newest tag is 1.2.1; 1.3 is in preparation. The pin covers `arrayjit` and `neural_nets_lib` together and, through their `pin-depends`, the satellite packages opam does not carry yet. Pinning with `-n` keeps the GPU bindings (`cudajit`, `hipjit`) optional: installing on pin would try to build them too.
+OCANNL is not in the opam repository. Run `opam update`, pin a release from its tag without installing anything, then install `neural_nets_lib`. The newest tag is 1.3. The pin covers `arrayjit` and `neural_nets_lib` together and, through their `pin-depends`, the satellite packages opam does not carry yet. Pinning with `-n` keeps the GPU bindings (`cudajit`, `hipjit`) optional: installing on pin would try to build them too.
 
 ```bash
-opam pin add -n git+https://github.com/ahrefs/ocannl.git#1.2.1
+opam pin add -n git+https://github.com/ahrefs/ocannl.git#1.3
 opam install neural_nets_lib
 ```
 
-Use `#master` instead of a tag to follow development, which is where 1.3 is until it is tagged. The libraries to name in a `dune` file are `neural_nets_lib` and, for the preprocessor, `neural_nets_lib.ppx_ocannl`; also name the library of `Context`, which is `arrayjit.context` in 1.2.1 and `neural_nets_lib.context` from 1.3 on.
+Use `#master` instead of a tag to follow development. The libraries to name in a `dune` file are `neural_nets_lib` and, for the preprocessor, `neural_nets_lib.ppx_ocannl`; also name the library of `Context`, which is `arrayjit.context` in 1.2.1 and `neural_nets_lib.context` from 1.3 on.
 
 The CUDA backend requires at least CUDA version 12.8. The Metal backend requires at least MSL version 3.1. The HIP backend (AMD GPUs) requires ROCm / the AMD HIP SDK, via the [hipjit](https://github.com/lukstafi/ocaml-hipjit) bindings (use the pinned revision below for retryable device frees). Until opam-repository carries hipjit 0.3.0 and its SDK-discovery packages `conf-hip-config` and `conf-hip`, pin all three (installing `arrayjit` from this repository pins hipjit itself through its `pin-depends`), then `opam install hipjit`:
 
@@ -125,13 +125,13 @@ NOTE: debug logging from CUDA or HIP in complex settings is a bit tricky, as it 
 
 ## Milestones
 
-[GitHub milestones](https://github.com/ahrefs/ocannl/milestones) state what comes next and are the source of truth for release scope. [docs/concerns.md](docs/concerns.md) maps the work by concern rather than by release, [docs/release-history.md](docs/release-history.md) records what each release set out to do and how the schedule moved, and [docs/paper-artifacts.md](docs/paper-artifacts.md) collects the paper-facing material. The newest release is **1.2.1** (December 4, 2026). **v1.3**, compiler architecture and a consolidation of the library sources, is in preparation. The milestones after it are undated: **v1.3.1** soundness and evidence, including typed configuration, **v1.3.2** performance, **v1.3.3** consumers and explorations, **v1.4** feature-grade design, and **v1.5** beyond the single box. Release dates are project-internal and aspirational — through v1.0 they were pinned to conference deadlines. The version sequence is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 → 1.1 → 1.1.1 → 1.1.2 → 1.1.3 → 1.2 → 1.2.1 → 1.3 → 1.3.1 → 1.3.2 → 1.3.3 → 1.4 → 1.5`: version-number depth tracks release *scope* (feature releases take a second component, consolidation/robustness releases a third), not semver.
+[GitHub milestones](https://github.com/ahrefs/ocannl/milestones) state what comes next and are the source of truth for release scope. [docs/concerns.md](docs/concerns.md) maps the work by concern rather than by release, [docs/release-history.md](docs/release-history.md) records what each release set out to do and how the schedule moved, and [docs/paper-artifacts.md](docs/paper-artifacts.md) collects the paper-facing material. The newest release is **1.3** (January 2, 2027), compiler architecture and a consolidation of the library sources. The milestones after it are undated: **v1.3.1** soundness and evidence, including typed configuration, **v1.3.2** performance, **v1.3.3** consumers and explorations, **v1.4** feature-grade design, and **v1.5** beyond the single box. Release dates are project-internal and aspirational — through v1.0 they were pinned to conference deadlines. The version sequence is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 → 1.1 → 1.1.1 → 1.1.2 → 1.1.3 → 1.2 → 1.2.1 → 1.3 → 1.3.1 → 1.3.2 → 1.3.3 → 1.4 → 1.5`: version-number depth tracks release *scope* (feature releases take a second component, consolidation/robustness releases a third), not semver.
 
 ### Releases
 
 For more details, see [CHANGES](CHANGES.md).
 
-* **1.3 (in preparation): Compiler architecture and consolidation.**
+* **1.3 (released January 2, 2027): Compiler architecture and consolidation.**
   * Results that were silently wrong are right: gradients of `/.` with a broadcast numerator ([gh-ocannl-3119](https://github.com/ahrefs/ocannl/issues/3119)), `x =:- w` ([gh-ocannl-3245](https://github.com/ahrefs/ocannl/issues/3245)), double `tanh` on the CPU ([gh-ocannl-3120](https://github.com/ahrefs/ocannl/issues/3120)), and values copied on Metal right after they were written ([gh-ocannl-3175](https://github.com/ahrefs/ocannl/issues/3175)).
   * **Read the [upgrade notes](docs/release-history.md#upgrading-from-121) even if your program compiles.** Batch axes now align from the left when broadcasting ([gh-ocannl-2983](https://github.com/ahrefs/ocannl/issues/2983)), and an initializing accumulation always clears its target ([gh-ocannl-3244](https://github.com/ahrefs/ocannl/issues/3244)): both can change results without an error. What to store and what to read from the host is now requested from a compile ([gh-ocannl-1000](https://github.com/ahrefs/ocannl/issues/1000)), and `Context` is in the library `neural_nets_lib.context` ([gh-ocannl-852](https://github.com/ahrefs/ocannl/issues/852)).
   * A tuned schedule can be pinned and replayed without timing ([gh-ocannl-2797](https://github.com/ahrefs/ocannl/issues/2797)). No benchmark report was made for this release, so its speed against 1.2.1 is not known. It installs from git pins and does not wait for opam.

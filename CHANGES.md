@@ -7,6 +7,8 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 
 ## [Unreleased]
 
+## [1.3] -- 2027-01-02
+
 ### Dependencies
 
 - Installed through `pin-depends` at exact revisions: `cudajit` b7e543d (was 0.9.0.1), `hipjit`
