@@ -1063,6 +1063,23 @@
  (libraries base arrayjit.ir arrayjit.verdict test_utils stdio))
 
 (test
+ (name assign_self_read)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules assign_self_read)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.utils
+  arrayjit.verdict
+  neural_nets_lib.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
  ; ocannl-backend: multidev_cc -- selects the scheduler under test itself, `Context.cpu ~threads:2`,
  ; because an asynchronous dispatch is what the claim is about; the configured backend never
  ; reaches it.
