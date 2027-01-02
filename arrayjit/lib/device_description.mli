@@ -241,11 +241,11 @@ val metal_grid_limits : hardware_limits
     are the way in, and each carries an alert that this repository's root [dune] file makes an error
     and that a permitted reader waives where it reads.
 
-    The types do not follow a reading once it is taken, and the record's sexp prints every class:
-    [test/operations/limits_field_classes] holds which definitions [Autotune.tune] reaches a reading
-    through. It also toggles every field — a [Key] one changes the key, any other leaves it — and
-    checks that the projection renders byte-identically to the full record with its non-[Key] fields
-    absent (so no stored key moved when they were added). *)
+    The tuner's ranking and reporting modules carry the corresponding alerts too, so new calls from
+    the search require a visible waiver. The record's sexp prints every class.
+    [test/operations/limits_field_classes] toggles every field — a [Key] one changes the key, any
+    other leaves it — and checks that the projection renders byte-identically to the full record
+    with its non-[Key] fields absent (so no stored key moved when they were added). *)
 
 val limits_key : hardware_limits -> Limits_key.t
 (** The projection the schedule cache keys on, and the classification itself: every [Key] field is

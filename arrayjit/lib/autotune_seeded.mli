@@ -59,48 +59,6 @@ val model_family_search :
     strict improvement (gh-ocannl-1600). Exposed so a test can drive the walk with stand-in limits
     and load rules on any backend. *)
 
-val model_ranks_coalesced : limits:Ir.Backend_intf.hardware_limits -> bool
-(** gh-ocannl-1600: whether {!Autotune_core.Make.model_default} ranks the coalesced layouts -- where
-    the terms that tell them from their uncoalesced twins are priced: [ranking_transaction_rate]
-    resolves, the backend states its [simdgroup_width], and a geometry term is priced: the occupancy
-    factor ([ranking_workgroup_capacity], the device residency and
-    {!Autotune_core.ranking_fill_model} all resolve) or, since gh-ocannl-1821, the staged-copy term
-    ([ranking_staged_copy_rate] and {!Autotune_core.ranking_fill_model} resolve). Its
-    numerics-preserving set then also admits a coalesced scalar blocktile. Exposed for tests. *)
-
-val seeded_candidates_judged :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  min_reduction:int ->
-  rank_coalesced:bool ->
-  Ir.Low_level.optimized ->
-  (sketch_params list, string) Result.t
-(** Untuned GPU candidates in fallback order, before schedule validation. Exposed for tests. *)
-
-val seeded_params :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  min_reduction:int ->
-  Ir.Low_level.optimized ->
-  sketch_params option
-(** The parameters {!Autotune_core.Make.seeded_default} seeds into one fission segment
-    (gh-ocannl-1324): [None] unless the segment is a matmul site ({!detect_matmul_canonical}, so
-    backprop's contractions count) with a reduction extent (its innermost contraction loop's extent
-    times every enclosing contraction loop's — for a backprop weight gradient, the
-    batch-and-sequence product) of at least [min_reduction]. For scalar tiles the output's storage
-    precision does not enter (gh-ocannl-2195): a site whose accumulator precision widens its storage
-    is seeded too, since [Privatize] mints its tile wide only where the default's serial rendering
-    widens (gh-ocannl-1151), so the seeded sketch keeps the default's narrowing points; see
-    {!Autotune_core.Make.seeded_default}. Otherwise one leaf of the segment's own GPU
-    {!matmul_sketch_tree}. The fallback order prefers scalar blocktiles with a batch grid where
-    available. Rated devices rank these and eligible coalesced layouts. With
-    [model_default_tensorize], matrix and staged-copy rates, launch fill and reuse pricing, a pure
-    narrow product accumulating in f32 over at least 128 terms can also seed a staged matrix tile.
-    Scalar candidates win ties. [capabilities] as for {!matmul_sketch_tree}: the compiling context's
-    [Context.codegen_capabilities], so the tree's workgroup-memory refutation charges the staged
-    tiles exactly as the gate judging the seeded kernel does; every caller holding a context passes
-    them, the seeded plan's decision rule included. Exposed for tests. *)
-
 val seeded_default_backend : Ir.Backend_intf.backend_facts -> bool
 (** Whether {!Autotune_core.Make.seeded_default} seeds on a backend with these facts: its
     [seeds_untuned_default] (CUDA and HIP). Exposed for tests. *)
@@ -150,49 +108,6 @@ val seed_gate_setting : unit -> [ `Auto of [ `Delivery | `Legacy ] | `Threshold 
 (** The configured [gpu_default_sketch_min_reduction], unresolved: [`Auto] (either pricing) or a
     threshold, as {!seeded_default_gate} reads it before resolving [auto] (gh-ocannl-2306). Raises
     [Utils.Invalid_config_value] naming the key on anything else. Exposed for tests. *)
-
-val seeded_default_gate : limits:Ir.Backend_intf.hardware_limits -> seed_gate
-(** Config [gpu_default_sketch_min_reduction]: an integer is [Min_reduction]; [auto] is [Ranked]
-    under {!Autotune_core.ranking_capacity}'s capacity and {!Autotune_core.ranking_cache_bandwidth},
-    and [Min_reduction 32] — the threshold's measured default — where nothing calibrates either
-    tier: no advisory (Metal) and no [model_cache_capacity] / [model_cache_bandwidth] override. An
-    explicit [none] override is a calibration and keeps [Ranked], even with both tiers off.
-    [auto-legacy] uses the same rule with no operand-delivery charge or launch tail in the gate
-    score, leaving leaf pricing intact (gh-ocannl-2335). Raises [Utils.Invalid_config_value] naming
-    the key on anything else (gh-ocannl-1332). Exposed for tests. *)
-
-val model_seeding :
-  facts:Ir.Backend_intf.backend_facts ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  (seed_gate * int * bool) option
-(** Whether {!Autotune_core.Make.model_default} uses the seeded plan's sketch admission policy, and
-    the settings it uses there. A backend with only reduction sinking can use the sunk incumbent
-    while ranking the ordinary sketch menu. Exposed for tests. *)
-
-val seeded_plan :
-  ?min_reduction:int ->
-  ?seed_gate:seed_gate ->
-  ?min_serial:int ->
-  ?reduction_sink:bool ->
-  ?memo:seeded_memo ->
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
-  facts:Ir.Backend_intf.backend_facts ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  Ir.Low_level.optimized ->
-  seeded_plan option
-(** The plan {!Autotune_core.Make.seeded_default} would compile [opt] under; [None] where that is
-    the plain default pipeline (another backend, scheduling or fission off, the thresholds at 0, or
-    nothing to split, seed or sink). The optional arguments are
-    {!Autotune_core.Make.seeded_default}'s, the [auto] gate included: {!Autotune_core.Make.tune}
-    seeds this plan first, and the plan's {!Autotune_core.seeded_plan_digest} joins the search
-    trajectory's identity, so a gate steered by the device description's [Untimed] capacity reaches
-    the search only as the plan it resolved to (gh-ocannl-1253). [capabilities] are the compiling
-    context's, which {!seeded_params} prices workgroup memory by — in the plan's segments and in its
-    decision rule; {!Autotune_core.Make.tune} passes its context's, as the untuned compile does.
-    [memo] (default: a fresh one) takes and records the derivation's per-segment decisions;
-    {!Autotune_core.Make.tune} shares one with its {!seeded_resplit}s. *)
 
 val seeded_resplit :
   ?memo:seeded_memo ->
@@ -262,79 +177,172 @@ val seeded_settings :
   unit ->
   (seed_gate * int * bool) option
 
-val seeded_apply_result :
-  ?on_choice:(seeded_choice -> unit) ->
-  capabilities:Ir.Backend_intf.codegen_capabilities ->
-  facts:Ir.Backend_intf.backend_facts ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  seeding:seed_gate * int * bool ->
-  Ir.Low_level.optimized ->
-  (Ir.Low_level.Scheduled.open_, Ir.Schedule.refusal) Result.t
+(**/**)
 
-val seeded_apply :
-  ?on_choice:(seeded_choice -> unit) ->
-  capabilities:Ir.Backend_intf.codegen_capabilities ->
-  facts:Ir.Backend_intf.backend_facts ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  seeding:seed_gate * int * bool ->
-  Ir.Low_level.optimized ->
-  (Ir.Low_level.Scheduled.open_, Ir.Schedule.refusal) Result.t
+module Seeded_untimed : sig
+  val model_ranks_coalesced : limits:Ir.Backend_intf.hardware_limits -> bool
+  (** gh-ocannl-1600: whether {!Autotune_core.Make.model_default} ranks the coalesced layouts --
+      where the terms that tell them from their uncoalesced twins are priced:
+      [ranking_transaction_rate] resolves, the backend states its [simdgroup_width], and a geometry
+      term is priced: the occupancy factor ([ranking_workgroup_capacity], the device residency and
+      {!Autotune_core.ranking_fill_model} all resolve) or, since gh-ocannl-1821, the staged-copy
+      term ([ranking_staged_copy_rate] and {!Autotune_core.ranking_fill_model} resolve). Its
+      numerics-preserving set then also admits a coalesced scalar blocktile. Exposed for tests. *)
 
-val model_untuned_plan :
-  facts:Ir.Backend_intf.backend_facts ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  (seed_gate * int * bool) option
+  val seeded_candidates_judged :
+    ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+    limits:Ir.Backend_intf.hardware_limits ->
+    min_reduction:int ->
+    rank_coalesced:bool ->
+    Ir.Low_level.optimized ->
+    (sketch_params list, string) Result.t
+  (** Untuned GPU candidates in fallback order, before schedule validation. Exposed for tests. *)
 
-val model_incumbent_with :
-  validate:
-    (Ir.Low_level.optimized list -> (Ir.Low_level.optimized list, Ir.Schedule.refusal) Result.t) ->
-  capabilities:Ir.Backend_intf.codegen_capabilities ->
-  facts:Ir.Backend_intf.backend_facts ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  untuned:(seed_gate * int * bool) option ->
-  Ir.Low_level.optimized ->
-  ( string
-    * [> `Default | `Seeded of seed_gate * int * bool ]
-    * Ir.Low_level.Scheduled.open_
-    * seeded_choice,
-    Ir.Schedule.refusal )
-  Result.t
+  val seeded_params :
+    ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+    limits:Ir.Backend_intf.hardware_limits ->
+    min_reduction:int ->
+    Ir.Low_level.optimized ->
+    sketch_params option
+  (** The parameters {!Autotune_core.Make.seeded_default} seeds into one fission segment
+      (gh-ocannl-1324): [None] unless the segment is a matmul site ({!detect_matmul_canonical}, so
+      backprop's contractions count) with a reduction extent (its innermost contraction loop's
+      extent times every enclosing contraction loop's — for a backprop weight gradient, the
+      batch-and-sequence product) of at least [min_reduction]. For scalar tiles the output's storage
+      precision does not enter (gh-ocannl-2195): a site whose accumulator precision widens its
+      storage is seeded too, since [Privatize] mints its tile wide only where the default's serial
+      rendering widens (gh-ocannl-1151), so the seeded sketch keeps the default's narrowing points;
+      see {!Autotune_core.Make.seeded_default}. Otherwise one leaf of the segment's own GPU
+      {!matmul_sketch_tree}. The fallback order prefers scalar blocktiles with a batch grid where
+      available. Rated devices rank these and eligible coalesced layouts. With
+      [model_default_tensorize], matrix and staged-copy rates, launch fill and reuse pricing, a pure
+      narrow product accumulating in f32 over at least 128 terms can also seed a staged matrix tile.
+      Scalar candidates win ties. [capabilities] as for {!matmul_sketch_tree}: the compiling
+      context's [Context.codegen_capabilities], so the tree's workgroup-memory refutation charges
+      the staged tiles exactly as the gate judging the seeded kernel does; every caller holding a
+      context passes them, the seeded plan's decision rule included. Exposed for tests. *)
 
-val model_incumbent :
-  capabilities:Ir.Backend_intf.codegen_capabilities ->
-  facts:Ir.Backend_intf.backend_facts ->
-  limits:Ir.Backend_intf.hardware_limits ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  untuned:(seed_gate * int * bool) option ->
-  Ir.Low_level.optimized ->
-  ( string
-    * [> `Default | `Seeded of seed_gate * int * bool ]
-    * Ir.Low_level.Scheduled.open_
-    * seeded_choice,
-    Ir.Schedule.refusal )
-  Result.t
+  val seeded_default_gate : limits:Ir.Backend_intf.hardware_limits -> seed_gate
+  (** Config [gpu_default_sketch_min_reduction]: an integer is [Min_reduction]; [auto] is [Ranked]
+      under {!Autotune_core.ranking_capacity}'s capacity and
+      {!Autotune_core.ranking_cache_bandwidth}, and [Min_reduction 32] — the threshold's measured
+      default — where nothing calibrates either tier: no advisory (Metal) and no
+      [model_cache_capacity] / [model_cache_bandwidth] override. An explicit [none] override is a
+      calibration and keeps [Ranked], even with both tiers off. [auto-legacy] uses the same rule
+      with no operand-delivery charge or launch tail in the gate score, leaving leaf pricing intact
+      (gh-ocannl-2335). Raises [Utils.Invalid_config_value] naming the key on anything else
+      (gh-ocannl-1332). Exposed for tests. *)
 
-val model_split_prelude :
-  facts:Ir.Backend_intf.backend_facts ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  untuned:('a * int * 'b) option ->
-  Ir.Low_level.optimized ->
-  Ir.Low_level.optimized
+  val model_seeding :
+    facts:Ir.Backend_intf.backend_facts ->
+    limits:Ir.Backend_intf.hardware_limits ->
+    (seed_gate * int * bool) option
+  (** Whether {!Autotune_core.Make.model_default} uses the seeded plan's sketch admission policy,
+      and the settings it uses there. A backend with only reduction sinking can use the sunk
+      incumbent while ranking the ordinary sketch menu. Exposed for tests. *)
 
-val model_admits : ?coalesced:bool -> seeding:'a option -> sketch_params -> bool
+  val seeded_plan :
+    ?min_reduction:int ->
+    ?seed_gate:seed_gate ->
+    ?min_serial:int ->
+    ?reduction_sink:bool ->
+    ?memo:seeded_memo ->
+    ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+    facts:Ir.Backend_intf.backend_facts ->
+    limits:Ir.Backend_intf.hardware_limits ->
+    accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
+    static_indices:Ir.Indexing.static_symbol list ->
+    Ir.Low_level.optimized ->
+    seeded_plan option
+  (** The plan {!Autotune_core.Make.seeded_default} would compile [opt] under; [None] where that is
+      the plain default pipeline (another backend, scheduling or fission off, the thresholds at 0,
+      or nothing to split, seed or sink). The optional arguments are
+      {!Autotune_core.Make.seeded_default}'s, the [auto] gate included: {!Autotune_core.Make.tune}
+      seeds this plan first, and the plan's {!Autotune_core.seeded_plan_digest} joins the search
+      trajectory's identity, so a gate steered by the device description's [Untimed] capacity
+      reaches the search only as the plan it resolved to (gh-ocannl-1253). [capabilities] are the
+      compiling context's, which {!seeded_params} prices workgroup memory by — in the plan's
+      segments and in its decision rule; {!Autotune_core.Make.tune} passes its context's, as the
+      untuned compile does. [memo] (default: a fresh one) takes and records the derivation's
+      per-segment decisions; {!Autotune_core.Make.tune} shares one with its {!seeded_resplit}s. *)
 
-val model_seeded_anchors :
-  limits:Ir.Backend_intf.hardware_limits ->
-  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
-  static_indices:Ir.Indexing.static_symbol list ->
-  seeded:sketch_params list ->
-  Ir.Low_level.optimized ->
-  (sketch_params * Ir.Low_level.optimized list) list
+  (**/**)
 
-val seeded_record_for_key :
-  plan:Ir.Schedule.segmentation -> record:(int * 'a) list -> seg_key -> 'a list
+  val seeded_apply_result :
+    ?on_choice:(seeded_choice -> unit) ->
+    capabilities:Ir.Backend_intf.codegen_capabilities ->
+    facts:Ir.Backend_intf.backend_facts ->
+    limits:Ir.Backend_intf.hardware_limits ->
+    accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
+    static_indices:Ir.Indexing.static_symbol list ->
+    seeding:seed_gate * int * bool ->
+    Ir.Low_level.optimized ->
+    (Ir.Low_level.Scheduled.open_, Ir.Schedule.refusal) Result.t
+
+  val seeded_apply :
+    ?on_choice:(seeded_choice -> unit) ->
+    capabilities:Ir.Backend_intf.codegen_capabilities ->
+    facts:Ir.Backend_intf.backend_facts ->
+    limits:Ir.Backend_intf.hardware_limits ->
+    accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
+    static_indices:Ir.Indexing.static_symbol list ->
+    seeding:seed_gate * int * bool ->
+    Ir.Low_level.optimized ->
+    (Ir.Low_level.Scheduled.open_, Ir.Schedule.refusal) Result.t
+
+  val model_untuned_plan :
+    facts:Ir.Backend_intf.backend_facts ->
+    limits:Ir.Backend_intf.hardware_limits ->
+    (seed_gate * int * bool) option
+
+  val model_incumbent_with :
+    validate:
+      (Ir.Low_level.optimized list -> (Ir.Low_level.optimized list, Ir.Schedule.refusal) Result.t) ->
+    capabilities:Ir.Backend_intf.codegen_capabilities ->
+    facts:Ir.Backend_intf.backend_facts ->
+    limits:Ir.Backend_intf.hardware_limits ->
+    static_indices:Ir.Indexing.static_symbol list ->
+    untuned:(seed_gate * int * bool) option ->
+    Ir.Low_level.optimized ->
+    ( string
+      * [> `Default | `Seeded of seed_gate * int * bool ]
+      * Ir.Low_level.Scheduled.open_
+      * seeded_choice,
+      Ir.Schedule.refusal )
+    Result.t
+
+  val model_incumbent :
+    capabilities:Ir.Backend_intf.codegen_capabilities ->
+    facts:Ir.Backend_intf.backend_facts ->
+    limits:Ir.Backend_intf.hardware_limits ->
+    static_indices:Ir.Indexing.static_symbol list ->
+    untuned:(seed_gate * int * bool) option ->
+    Ir.Low_level.optimized ->
+    ( string
+      * [> `Default | `Seeded of seed_gate * int * bool ]
+      * Ir.Low_level.Scheduled.open_
+      * seeded_choice,
+      Ir.Schedule.refusal )
+    Result.t
+
+  val model_split_prelude :
+    facts:Ir.Backend_intf.backend_facts ->
+    static_indices:Ir.Indexing.static_symbol list ->
+    untuned:('a * int * 'b) option ->
+    Ir.Low_level.optimized ->
+    Ir.Low_level.optimized
+
+  val model_admits : ?coalesced:bool -> seeding:'a option -> sketch_params -> bool
+
+  val model_seeded_anchors :
+    limits:Ir.Backend_intf.hardware_limits ->
+    accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
+    static_indices:Ir.Indexing.static_symbol list ->
+    seeded:sketch_params list ->
+    Ir.Low_level.optimized ->
+    (sketch_params * Ir.Low_level.optimized list) list
+
+  val seeded_record_for_key :
+    plan:Ir.Schedule.segmentation -> record:(int * 'a) list -> seg_key -> 'a list
+end
+[@@alert untimed_limits "Untimed readings must not guide a timed search"]

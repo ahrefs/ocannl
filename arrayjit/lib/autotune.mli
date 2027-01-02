@@ -358,6 +358,8 @@ val finals_fields : report -> string
 
 include module type of struct
   include Autotune_ranking
+  include Ranking_untimed [@@alert "-untimed_limits"]
+  include Ranking_reporting [@@alert "-reporting_limits"]
 end
 
 include module type of struct
@@ -398,6 +400,7 @@ val abandon_verdict : abandon_rule -> k:int -> steps:(int * float) list -> aband
 
 include module type of struct
   include Autotune_seeded
+  include Seeded_untimed [@@alert "-untimed_limits"]
 end
 
 val seeded_resplit_label : from:string -> sr_site -> int option -> string

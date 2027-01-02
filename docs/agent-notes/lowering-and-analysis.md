@@ -360,10 +360,10 @@ files.
   error, waived where a chooser reads (`(untimed_limits [@alert "-untimed_limits"])`; tests go
   through `Limits_fixtures`). So a new field is a compile error until it is classified; one in a
   sealed record gets `[@sexp.option]`, so a printed record still says only what its device states.
-  A waiver covers one definition, not its callers, so `test/operations/limits_field_classes` keeps
-  a call-graph reach from `tune` (a `tune`-reachable read would let an `auto` the cache key cannot
-  see resolve differently between two processes sharing a key), beside the toggles and the
-  projection's byte identity.
+  Within the tuner, the modules that use these readers carry the corresponding alerts too
+  (gh-ocannl-3235). See [the seeded plan](scheduling-and-autotune.md#contraction-detection-and-strided-axes)
+  for the two permitted routes. `test/operations/limits_field_classes` exercises the field
+  partition, toggles and byte identity of the projection.
 
 ## Affine paths and pair queries
 

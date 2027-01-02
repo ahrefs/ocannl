@@ -1143,8 +1143,9 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   `emitted_formats` census on the compiled routine, not from `BENCH_PRECISION`; mixed or
   unconfigured formats fail closed to `no-ceiling`. These five fields are `Reporting`-class
   (`Backend_intf.reporting_limits`, `Autotune.mma_peak_leg`): outside `Limits_key`, sealed in
-  `hardware_limits` behind a reader whose alert `mma_peak_leg` waives, and held unreachable from
-  `Autotune.tune`, `model_default` and `seeded_default` by `limits_field_classes`.
+  `hardware_limits` behind a reader whose alert `mma_peak_leg` waives. Its module
+  `Ranking_reporting` carries that same fatal alert for search and untimed choosers alike
+  (gh-ocannl-3235).
 - A benchmark cell reports what it measured through ONE JSON line, so anything that line cannot
   express is a measurement thrown away (gh-ocannl-676). Non-finite numbers are the whole class:
   OCaml's `%g` spells them `nan`/`inf`, `json.dumps` writes `NaN`, JSON has neither, and

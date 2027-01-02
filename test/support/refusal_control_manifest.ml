@@ -630,33 +630,6 @@ let raw_entries =
         "[scanner-refusal:1196acbcd8267dcdc62af2676f1a223e] named unmentioned-type exemptions";
         "[scanner-refusal:2bb5b26c546587c6cb8afce38d28f8b4] unmentioned-type exemption remains";
       ] );
-    ( "limits_field_classes.ml",
-      [
-        "[scanner-refusal:6dd30560f9e032ec9afc45a6fec9ce97] every field of";
-        "[scanner-refusal:280bb27b49e792a7b0d751509c083f70] every toggle here";
-        "[scanner-refusal:c572cbe3fb10a48b7182cf818e45bb75] score's capacities residency";
-        "[scanner-refusal:99e4f592f87fc2294a969d3f7910070c] the Reporting fields";
-        "[scanner-refusal:393f73abc235553841f56b85cc181a23] hardware_limits";
-        "[scanner-refusal:8d876a336f22b8d4f0c4291d779e09b2] toggle here changes";
-        "[scanner-refusal:25c581607071ee5d7f1c6e69d9f2dfe0] Reporting field leaves";
-        "[scanner-refusal:19c207848ef78f880b97d63600612985] Reporting fields absent";
-        "[scanner-refusal:129a692bf5913667539ef35c0825728a] reaching the accessor";
-        "[scanner-refusal:321a18c08b264e43b8d54ef69e4786bf] the definition reaching";
-        "[scanner-refusal:b4baf80e206eea100c4257a2cb0cc11d] fallback every search-less";
-        "[scanner-refusal:061f369606eee0b7ae4def7fb095af87] arrayjit/lib/autotune.ml";
-        "[scanner-refusal:b958dc85b361a7f3ee08485ad396b64e] autotune_seeded.ml";
-        "[scanner-refusal:55fef3f03be9d57247e704275e759c02] autotune_ranking.ml";
-        "[scanner-refusal:cabfbf0ca35a6bd413475c234f5cbd49] mma_peak_leg";
-        "[scanner-refusal:00ed6f66ef1266b0be031d37ef0bbd03] autotune search ranking";
-        "[scanner-refusal:02907ae08467c5deca8ec391bc107c00] model_default";
-        "[scanner-refusal:fe049afe671ea46b4b4e1a97110057e0] autotune.ml";
-        "[scanner-refusal:83edca568007fee6d08310746a95bf8c] search-less branches test";
-        "[scanner-refusal:59dec6ead5ca6a8266b3739f62424e79] seeded transform reaches";
-        "[scanner-refusal:fca7b1c5180357d7ba51bda9f129d30a] fallback every search-less";
-        "[scanner-refusal:ca0e056f71e7b3b2d315db155984df89] definition tune reaches";
-        "[scanner-refusal:34c994839232ad03792cf504a0770b5a] definition tune reaches";
-        "[scanner-refusal:2c95f25304a68db188b11a98b9b6df51] Autotune.tune";
-      ] );
     ( "digest_completeness.ml",
       [
         "[scanner-refusal:7cab0a5763f4811f331a4aab327c6784] which the codegen-stage";
