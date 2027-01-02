@@ -35,6 +35,8 @@ opam pin add -n git+https://github.com/ahrefs/ocannl.git#1.3
 opam install neural_nets_lib
 ```
 
+For now OCANNL needs Dune below 3.26. If your switch has a newer one, opam offers to downgrade it, and to remove packages that need the newer one: read the plan before you confirm, or install in a new switch.
+
 Use `#master` instead of a tag to follow development. The libraries to name in a `dune` file are `neural_nets_lib` and, for the preprocessor, `neural_nets_lib.ppx_ocannl`; also name the library of `Context`, which is `arrayjit.context` in 1.2.1 and `neural_nets_lib.context` from 1.3 on.
 
 The CUDA backend requires at least CUDA version 12.8. The Metal backend requires at least MSL version 3.1. The HIP backend (AMD GPUs) requires ROCm / the AMD HIP SDK, via the [hipjit](https://github.com/lukstafi/ocaml-hipjit) bindings (use the pinned revision below for retryable device frees). Until opam-repository carries hipjit 0.3.0 and its SDK-discovery packages `conf-hip-config` and `conf-hip`, pin all three (installing `arrayjit` from this repository pins hipjit itself through its `pin-depends`), then `opam install hipjit`:
