@@ -24,7 +24,7 @@
 
 (name ocannl)
 
-(version 1.2.1)
+(version 1.3)
 
 (generate_opam_files true)
 

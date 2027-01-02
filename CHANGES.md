@@ -7,6 +7,8 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 
 ## [Unreleased]
 
+## [1.3] -- 2027-01-02
+
 ### Dependencies
 
 - Installed through `pin-depends` at exact revisions: `cudajit` b7e543d (was 0.9.0.1), `hipjit`
@@ -15,6 +17,8 @@ commits, PR pages (development happens in `lukstafi/ocannl-staging`), and issue 
 - The CUDA and HIP backends call `Deviceptr.is_freed`, which no tagged `cudajit` or `hipjit` has
   yet: they build against the pinned revisions, not against 0.9.0.1 or 0.3.0.3, though the stated
   lower bounds are still 0.9.0 and 0.3.0 (gh-ocannl-2792).
+- `dune` must be below 3.26 for now. With 3.26, released on December 31, opam picks a `pcre2` that
+  does not compile on Windows, and repository tools cannot read its rules (gh-ocannl-3308).
 - `dataprep` 0.1.2 corrects the noise of `Half_moons`, which was skewed to one side: the same seed
   gives other points (lukstafi/ocannl-staging#3238).
 

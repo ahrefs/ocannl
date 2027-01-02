@@ -4,7 +4,7 @@ What each release set out to do, what it delivered and how the schedule moved al
 
 Release outcomes distinguish delivered work from unfinished goals; they do not imply that every issue in a released milestone is closed. Dates are **end of period** targets. Through v1.0 they were pinned to conference deadlines; after that they are project-internal and aspirational.
 
-The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 → 1.1 → 1.1.1 → 1.1.2 → 1.1.3 → 1.2 → 1.2.1 → 1.3 (in preparation)`.
+The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 → 1.1 → 1.1.1 → 1.1.2 → 1.1.3 → 1.2 → 1.2.1 → 1.3`.
 
 ---
 
@@ -28,7 +28,7 @@ The version sequence so far is `0.7 → 0.8 → 0.9 → 1.0 → 1.0.1 → 1.0.2 
 | **1.1.3** | Oct 29, 2026 | **released** | **The training experience a newcomer meets**: resumable checkpoints, persistent state declared by its update, virtual nodes readable by recomputation, plot legends, lineage composition checks, and a 2.2–3.65× faster untuned cc `cifar_resnet` step |
 | **1.2** | Nov 15, 2026 | **released** | **Shape inference: reusable, checked tensor programs**: shape schemes with checkpoint rollback, row-solver correctness and 8–34× faster inference on deep stacks, shape-error reporting, reclamation of dropped graphs, and refusals of silently wrong gradients |
 | **1.2.1** | Nov 30, 2026 | **released** (Dec 4; beta Dec 2) | **Soundness and evidence**: silently wrong results fixed or refused across the shape solver, lowering, numerics and host writes; stated rounding points for narrow precision; GPU failures reported as errors; an exhaustive inliner oracle and a random shape-inference sweep; untuned Metal training 1.4× (GPT-2) to 6.5× (ResNet) faster |
-| **1.3** | open | in preparation | **Compiler architecture and consolidation**: silently wrong results fixed in gradients, accumulations and broadcasting; placement and host reads requested per compile; `arrayjit` separated from the context layer; the largest source files split into layered modules |
+| **1.3** | Dec 31, 2026 | **released** (Jan 2, 2027) | **Compiler architecture and consolidation**: silently wrong results fixed in gradients, accumulations and broadcasting; placement and host reads requested per compile; `arrayjit` separated from the context layer; the largest source files split into layered modules |
 
 ---
 
@@ -606,11 +606,10 @@ memory policy (#565).
 
 ---
 
-## v1.3 — in preparation
+## v1.3 — December 31, 2026 (released January 2, 2027)
 **Theme: Compiler architecture and consolidation**
 
-The release is not out yet and its date is open. This section describes what is on `master` as of
-January 1, 2027, compared with 1.2.1. [CHANGES.md](../CHANGES.md) lists the changes one by one.
+This section compares v1.3 with 1.2.1. [CHANGES.md](../CHANGES.md) lists the changes one by one.
 
 ### What you gain
 
@@ -767,6 +766,7 @@ Then the common changes in code:
 | `~fetch_op:(Ir.Assignments.Constant v)` in `NTDSL.term` and the like | `~fetch_op:(Constant v)` |
 | A local function named like a DSL one (`relu`, `add`) that heads the result of a `%op` function | accept `?node_label` too |
 | `["A"]` or `["in"]` as an einsum capture | a lowercase name that is not an OCaml keyword |
+| In `[%%extend_dsls]`, a result under the `O` of a DSL that lacks the function it calls (`Unbound value`): `Plain.NTDSL.O.(dbl x)`, with `dbl` from your own earlier extension and `Plain` for `Operation.DSL_modules` | open your extension and write `dbl x`, or `NTDSL.O.(dbl x)` to cut the gradient (#3272) |
 
 A file that opened `Base` only to make `%op` compile now gets an unused-open warning. Delete the
 open.
