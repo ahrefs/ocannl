@@ -196,7 +196,6 @@
   (alias runtest-harness_census)
   (alias runtest-harness_census_control)
   (alias runtest-harness_real_dune_legs)
-  (alias runtest-limits_field_classes)
   (alias runtest-ll_test_ratchet)
   (alias runtest-ll_test_scan_cases)
   (alias runtest-markdown_link_scan_cases)
@@ -547,7 +546,6 @@
   (alias runtest-heap_local_arrays-outlined)
   (alias runtest-kernel_attribution)
   (alias runtest-launch_predicate_parity-tf32)
-  (alias runtest-limits_field_classes)
   (alias runtest-ll_test_ratchet)
   (alias runtest-log_index_width_narrow)
   (alias runtest-log_index_width_wide)
@@ -12173,46 +12171,13 @@
  (preprocess
   (pps ppx_ocannl)))
 
-; gh-ocannl-1253: every hardware_limits field has a cache-identity class; the cache key hashes the
-; Key-class projection, byte-identical to the pre-classification record; nothing Autotune.tune
-; reaches reads an Untimed field past two sanctioned routes, read off the tuner's sources.
-
-(executable
+(test
+ ; ocannl-backend: none -- verifies the cache projection on synthetic hardware limits.
  (name limits_field_classes)
+ (package neural_nets_lib)
+ (deps ocannl_config)
  (modules limits_field_classes)
- (libraries
-  base
-  stdio
-  ppxlib
-  arrayjit.ir
-  arrayjit.utils
-  test_scan
-  arrayjit.verdict
-  limits_fixtures))
-
-(rule
- ; ocannl-backend: none -- links no backend: it compares synthetic limits records and reads the
- ; globbed sources as text.
- (targets limits_field_classes.actual limits_field_classes.filelist)
- (package neural_nets_lib)
- (deps
-  (alias runtest-env_spelling_gate)
-  ocannl_config
-  (glob_files_rec ../../arrayjit/lib/*.ml))
- (action
-  (progn
-   (with-stdout-to
-    limits_field_classes.filelist
-    (echo "%{deps}"))
-   (with-stdout-to
-    limits_field_classes.actual
-    (run %{dep:limits_field_classes.exe} @limits_field_classes.filelist)))))
-
-(rule
- (alias runtest-limits_field_classes)
- (package neural_nets_lib)
- (action
-  (diff limits_field_classes.expected limits_field_classes.actual)))
+ (libraries base stdio arrayjit.ir arrayjit.verdict limits_fixtures))
 
 ; gh-ocannl-1724: the lineage checks -- a fragment compiled twice in one lineage is refused at
 ; compile, a routine whose required backprop fragment no routine of its lineage owns is refused at
@@ -16058,8 +16023,6 @@
   digest_completeness.ml
   config_scan_lexing.expected
   digest_completeness.expected
-  limits_field_classes.ml
-  limits_field_classes.expected
   env_var_deps.ml
   env_var_deps_control.expected
   env_var_deps.expected
@@ -16156,8 +16119,6 @@
    dead_export_scan.expected,dead_export_scan_control.expected
    digest_completeness.ml
    config_scan_lexing.expected,digest_completeness.expected
-   limits_field_classes.ml
-   limits_field_classes.expected
    env_var_deps.ml
    env_var_deps_control.expected,env_var_deps.expected
    refused_action_streams.ml

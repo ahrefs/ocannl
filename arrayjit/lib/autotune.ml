@@ -532,23 +532,6 @@ module Make (D : Driver) = struct
             (Option.value_exn on_unrecovered) classified
         | Error failure -> Outcome.raise_failure failure)
 
-  let seeded_transform ?min_reduction ?seed_gate ?min_serial ?reduction_sink
-      ?(on_choice = fun (_ : seeded_choice) -> ()) ctx bindings =
-    let facts = D.backend_facts ctx in
-    match
-      seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink ~facts
-        ~configured_gate:(fun () -> seeded_default_gate ~limits:(D.hardware_limits ctx))
-        ()
-    with
-    | None -> None
-    | Some seeding ->
-        let limits = D.hardware_limits ctx in
-        let capabilities = D.codegen_capabilities ctx in
-        let accum_prec = capabilities.Ir.Backend_intf.accum_prec in
-        let static_indices = Idx.bound_symbols bindings in
-        Some
-          (seeded_apply ~on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding)
-
   (* gh-ocannl-1479: the launch sweep's pinned sketch -- one whole-routine scalar blocktile leaf of
      the matmul family, whatever the seeding would pick at the size, so every timed point of a fit
      runs the same geometry. Applied and validated as [model_default] applies a whole-routine
@@ -603,145 +586,6 @@ module Make (D : Driver) = struct
 
   let report_or_release ?(what = "a compile its report failed on") ~report result =
     check_or_release ~what ~check:report result
-
-  let seeded_default ?name ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?report ctx comp
-      bindings =
-    let choice = ref no_seeded_choice in
-    let emit () = Option.iter report ~f:(fun f -> f !choice) in
-    match
-      seeded_transform ?min_reduction ?seed_gate ?min_serial ?reduction_sink
-        ~on_choice:(fun c -> choice := c)
-        ctx bindings
-    with
-    | None ->
-        emit ();
-        D.compile ?name ctx comp bindings
-    | Some transform ->
-        let on_fallback exn =
-          logf "seeded_default: compiling the seeded pipeline FAILED (%s); recompiling the default"
-            (Exn.to_string exn);
-          choice := { no_seeded_choice with sd_fell_back = true }
-        in
-        compile_advisory ?name ~on_fallback
-          ~fallback_if:(fun () -> seeded_choice_changed !choice)
-          transform ctx comp bindings
-        |> report_or_release ~report:emit
-
-  (* The hermetic lowering under [decisions], in the form a compile under those placements hands its
-     transform ([D.lowered_transform_input]): what a decision-only reader must run [model_default]'s
-     selection on for its verdict to be the compile's. *)
-  let selection_input ?name ?(decisions = []) ~target ctx comp bindings =
-    D.lowered_transform_input
-      (D.lowered_for_decisions ?name ~decisions ~facts:target.mt_facts ~limits:target.mt_limits
-         ~accum_prec:target.mt_capabilities.Ir.Backend_intf.accum_prec ctx comp bindings)
-
-  let model_selection ?name ?(admit = fun _ -> true) ~target ctx comp bindings =
-    model_selection_of ~admit ~target ~static_indices:(Idx.bound_symbols bindings)
-      ~placement_surface:(fun () -> placement_surface ?name ~target ctx comp bindings)
-      ~selection_input:(fun ~decisions ->
-        selection_input ?name ~decisions ~target ctx comp bindings)
-
-  let model_default ?name ?admit ?report ctx comp bindings =
-    let emit r = Option.iter report ~f:(fun f -> f r) in
-    match model_selection ?name ?admit ~target:(model_target_of ctx) ctx comp bindings with
-    | None ->
-        emit no_selection;
-        D.compile ?name ctx comp bindings
-    | Some
-        {
-          sel_transforms = transforms;
-          sel_choice = choice;
-          sel_applied_pick = applied_pick;
-          sel_on_fallback = on_fallback;
-          sel_placement_pick = placement_pick;
-          sel_placement_rank_ms = placement_rank_ms;
-        } ->
-        (* With the model on the default pipeline (no sketch strictly improved on it, or the pick
-           failed validation above), the compile that just failed IS the fallback: retrying it would
-           duplicate an expensive failure and delay the honest error, so the exception propagates
-           instead. *)
-        let compile_from ?on_unrecovered base_ctx =
-          compile_advisory ?name ~on_fallback ?on_unrecovered
-            ~fallback_if:(fun () -> !applied_pick)
-            transforms base_ctx comp bindings
-        in
-        let result =
-          match placement_pick with
-          | None ->
-              let result = compile_from ctx in
-              choice := { !choice with mc_placement_rank_ms = placement_rank_ms };
-              result
-          | Some pick ->
-              (* A context of its own even for an empty pick: skipping would change only context
-                 identity, not the decisions. *)
-              let ctx' = D.decide_search ~skip_empty:false ctx pick in
-              let picked = ref true in
-              (* A CLASSIFIED rejection that [compile_advisory] had nothing to fall back to under
-                 the picked placements: [applied_pick] was false (the pick's win was the placement
-                 move itself, so the failing compile was already the default pipeline — under
-                 [ctx'], not under [ctx]), or its fallback to the default pipeline under [ctx']
-                 failed classified too. The pick is advisory, so abandon it and rerun the ordinary
-                 selection from the caller's own placements. Only the classified cause comes here
-                 (gh-ocannl-1390): a fatal failure — an untyped exception a transform or the builder
-                 raised, under [strict_failure_classification] — propagates, rather than being
-                 retried from the default placements as one more decline. *)
-              let on_unrecovered (classified : Outcome.classified_cause) =
-                logf
-                  "model_default: compiling under the picked placements FAILED (%s); recompiling \
-                   from the default placements"
-                  (Exn.to_string (Outcome.exception_of_cause classified.cause));
-                picked := false;
-                applied_pick := false;
-                compile_from ctx
-              in
-              (* gh-ocannl-1859: [ctx'] is this call's to give back. What it compiled holds it;
-                 otherwise nothing does, so it goes here. *)
-              let result =
-                match compile_from ~on_unrecovered ctx' with
-                | result ->
-                    if !picked then D.adopt_ancestor (fst result) ~ancestor:ctx'
-                    else release_quietly ~what:"an abandoned placement pick" ctx';
-                    result
-                | exception exn ->
-                    let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                    release_quietly ~what:"a failed placement pick" ctx';
-                    Stdlib.Printexc.raise_with_backtrace exn backtrace
-              in
-              (* The emitted label carries the placement decision. *)
-              if !picked then
-                choice :=
-                  {
-                    !choice with
-                    mc_label = placements_label pick !choice.mc_label;
-                    mc_placement_rank_ms = placement_rank_ms;
-                  };
-              result
-        in
-        report_or_release ~report:(fun () -> emit !choice) result
-
-  let model_pick ?name ?target ctx comp bindings =
-    let target = match target with Some t -> t | None -> model_target_of ctx in
-    match model_selection ?name ~target ctx comp bindings with
-    | None -> no_selection
-    | Some { sel_transforms; sel_choice; sel_placement_pick; sel_placement_rank_ms; _ } ->
-        ignore
-          (Sched.or_raise_transform
-             (sel_transforms
-                (selection_input ?name ?decisions:sel_placement_pick ~target ctx comp bindings))
-            : LL.Scheduled.open_);
-        let choice = { !sel_choice with mc_placement_rank_ms = sel_placement_rank_ms } in
-        Option.value_map sel_placement_pick ~default:choice ~f:(fun decisions ->
-            { choice with mc_label = placements_label decisions choice.mc_label })
-
-  let model_explain ?name ?(coalesced = false) ?target ctx comp bindings =
-    let target = match target with Some t -> t | None -> model_target_of ctx in
-    let static_indices = Idx.bound_symbols bindings in
-    model_explain_of ~coalesced ~target ~static_indices ~selection_input:(fun () ->
-        selection_input ?name ~target ctx comp bindings)
-
-  let untuned_compile ?name ctx comp bindings =
-    if Lazy.force model_default_enabled then model_default ?name ctx comp bindings
-    else seeded_default ?name ctx comp bindings
 
   (* gh-ocannl-1621: the search lineage's training state, restored before every timing window. Every
      candidate compiles from the search lineage, so a node that lineage already holds a buffer for
@@ -1833,8 +1677,9 @@ module Make (D : Driver) = struct
            (if is_gpu then (
               let t0 = Unix.gettimeofday () in
               let plan =
-                seeded_plan ~memo:seeded_memo_v ~capabilities ~facts ~limits ~accum_prec
-                  ~static_indices base_opt
+                (Autotune_seeded.Seeded_untimed.seeded_plan [@alert "-untimed_limits"])
+                  ~memo:seeded_memo_v ~capabilities ~facts ~limits ~accum_prec ~static_indices
+                  base_opt
               in
               logf "seeded untuned plan derived in %.3f s: %s"
                 (Unix.gettimeofday () -. t0)
@@ -4505,48 +4350,27 @@ module Make (D : Driver) = struct
     emit_report env.inst r;
     raise (Search_abandoned ab)
 
-  let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
-      ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
-      ?timing_identity ?abandon ?call_budget ?report ctx comp bindings : searched =
-    (* gh-ocannl-559: with the search off, [tune] still replays an explicitly provided cache -- a
-       pinned schedule is deterministic, and committing one is how a reproducible run keeps a tuned
-       schedule -- but never times candidates, whose crowning is the largest cross-machine
-       determinism leak. A miss compiles the untuned default pipeline, exactly like the
-       nothing-was-timed fallback below. Kept as a bare local [search] binding for
-       [test/operations/limits_field_classes], and [cache_dir] via [resolve_cache_dir] for
-       [test/operations/cache_dir_ignores]. *)
-    let search = Option.value_or_thunk search ~default:search_setting in
-    let finish_settings =
-      resolve_search_settings ~search ?beam_width ?rounds ?repeats ?timing ?seed_block_sizes
-        ?keep_fraction ?max_split_reduce_sites ?call_budget ()
-    in
-    let cache_dir = resolve_cache_dir ?cache_dir ~search () in
-    let facts = D.backend_facts ctx in
-    let cfg = finish_settings ~cache_dir ~facts in
-    let base_report = base_report_of_settings cfg in
-    let static_indices = Idx.bound_symbols bindings in
-    let backend = D.backend_name ctx in
-    let device = D.ordinal ctx in
-    (* The tuned computation's name, for the calibration rows and log lines of every candidate
-       (gh-ocannl-635). READ from [name] rather than re-derived (gh-ocannl-669): every compile below
-       is passed the same [?name], and this is the same derivation they resolve it by
-       ([D.program_name], for [Context] the [get_name_exn] of [Comp_lowering.lower_assignments]), so
-       a row names the code exactly the way its generated sources and debug artifacts are named — by
-       construction now, rather than by the coincidence that no compile here passed a name. Lazy and
-       total on purpose: this is a diagnostic label, while the "a comp must be named" contract
-       belongs to the compiles, and deriving it eagerly would move that failure ahead of them (and
-       impose it on a search that emits nothing). *)
-    let routine_name =
-      lazy
-        (Option.value_or_thunk name ~default:(fun () ->
-             Option.value (D.program_name comp) ~default:""))
-    in
-    let inst =
-      make_instrumentation ~routine_name ~budget:cfg.budget ~report_cb:report
-        ~default_base_report:base_report ~backend_compiles:D.backend_compiles ()
-    in
-    if progress_enabled () then
-      progress_line inst "search_start" (format_search_start_progress ~backend ~device cfg);
+  module Searchless = struct
+    open Autotune_seeded.Seeded_untimed [@@alert "-untimed_limits"]
+
+    let seeded_transform ?min_reduction ?seed_gate ?min_serial ?reduction_sink
+        ?(on_choice = fun (_ : seeded_choice) -> ()) ctx bindings =
+      let facts = D.backend_facts ctx in
+      match
+        seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink ~facts
+          ~configured_gate:(fun () -> seeded_default_gate ~limits:(D.hardware_limits ctx))
+          ()
+      with
+      | None -> None
+      | Some seeding ->
+          let limits = D.hardware_limits ctx in
+          let capabilities = D.codegen_capabilities ctx in
+          let accum_prec = capabilities.Ir.Backend_intf.accum_prec in
+          let static_indices = Idx.bound_symbols bindings in
+          Some
+            (seeded_apply ~on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices
+               ~seeding)
+
     (* The untuned fallback of a call that does not search (search off, a lineage refusal, a
        deferred cache replay that failed), through the containment-aware form so a failure reports
        the phase it carries. It is {!seeded_default}'s compile, the recipes' untuned step, wherever
@@ -4555,11 +4379,8 @@ module Make (D : Driver) = struct
        {!seeded_default}, a classified failure of a compile that seeded, split or sank something
        recompiles the plain default; any other failure goes to [raise_pre_search]. [D.compile] is
        the plain form plus [raise_failure], which is what [raise_pre_search] ends with, so the
-       caller sees the same exception either way. Every call lies in a [not search] branch or, on a
-       path that tests no flag, carries [[@searchless "<why it does not search>"]]:
-       [test/operations/limits_field_classes] refuses any other caller, since this compile reads
-       [Untimed] fields the cache key cannot see (gh-ocannl-1570). *)
-    let compile_untuned_default ?base () =
+       caller sees the same exception either way. *)
+    let compile_untuned_default ~inst ?name ?base ctx comp bindings =
       progress_stage inst "untuned_default_compile";
       let plain () =
         match
@@ -4601,7 +4422,50 @@ module Make (D : Driver) = struct
                 (Outcome.detail_of_cause classified.cause);
               plain ()
           | Error failure -> raise_pre_search inst ?base failure)
+  end
+  [@@alert untimed_limits "Untimed readings must not guide a timed search"]
+
+  let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
+      ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
+      ?timing_identity ?abandon ?call_budget ?report ctx comp bindings : searched =
+    (* gh-ocannl-559: with the search off, [tune] still replays an explicitly provided cache -- a
+       pinned schedule is deterministic, and committing one is how a reproducible run keeps a tuned
+       schedule -- but never times candidates, whose crowning is the largest cross-machine
+       determinism leak. A miss compiles the untuned default pipeline, exactly like the
+       nothing-was-timed fallback below. [test/operations/cache_dir_ignores] follows [cache_dir]
+       through [resolve_cache_dir]. *)
+    let search = Option.value_or_thunk search ~default:search_setting in
+    let finish_settings =
+      resolve_search_settings ~search ?beam_width ?rounds ?repeats ?timing ?seed_block_sizes
+        ?keep_fraction ?max_split_reduce_sites ?call_budget ()
     in
+    let cache_dir = resolve_cache_dir ?cache_dir ~search () in
+    let facts = D.backend_facts ctx in
+    let cfg = finish_settings ~cache_dir ~facts in
+    let base_report = base_report_of_settings cfg in
+    let static_indices = Idx.bound_symbols bindings in
+    let backend = D.backend_name ctx in
+    let device = D.ordinal ctx in
+    (* The tuned computation's name, for the calibration rows and log lines of every candidate
+       (gh-ocannl-635). READ from [name] rather than re-derived (gh-ocannl-669): every compile below
+       is passed the same [?name], and this is the same derivation they resolve it by
+       ([D.program_name], for [Context] the [get_name_exn] of [Comp_lowering.lower_assignments]), so
+       a row names the code exactly the way its generated sources and debug artifacts are named — by
+       construction now, rather than by the coincidence that no compile here passed a name. Lazy and
+       total on purpose: this is a diagnostic label, while the "a comp must be named" contract
+       belongs to the compiles, and deriving it eagerly would move that failure ahead of them (and
+       impose it on a search that emits nothing). *)
+    let routine_name =
+      lazy
+        (Option.value_or_thunk name ~default:(fun () ->
+             Option.value (D.program_name comp) ~default:""))
+    in
+    let inst =
+      make_instrumentation ~routine_name ~budget:cfg.budget ~report_cb:report
+        ~default_base_report:base_report ~backend_compiles:D.backend_compiles ()
+    in
+    if progress_enabled () then
+      progress_line inst "search_start" (format_search_start_progress ~backend ~device cfg);
     (* Without a cache to replay there is nothing for a search-less [tune] to do, so it does not
        even take the base compile that computes the cache key: the caller gets the untuned default
        compile it would have gotten from {!untuned_compile} without [model_default_schedule]. *)
@@ -4613,7 +4477,9 @@ module Make (D : Driver) = struct
          would leave a consumer holding a clean, non-partial report for a call that then raised
          (Codex P2 on PR #291); a compile that raises reports its own failure instead
          (gh-ocannl-550). *)
-      ships ~settings_guard inst base_report (fun () -> compile_untuned_default ()))
+      ships ~settings_guard inst base_report (fun () ->
+          (Searchless.compile_untuned_default [@alert "-untimed_limits"]) ~inst ?name ctx comp
+            bindings))
     else
       let lowered =
         lower_base ~cfg ~inst ~facts ~backend ~static_indices ?name ?timing_ctx ctx comp bindings
@@ -4634,8 +4500,9 @@ module Make (D : Driver) = struct
         probe_for_baseline ?name ~inst base
           (if Lazy.force shared_replay then Ir.Backend_intf.Every_schedule else Seeded_search);
       let on_relink_fallback relink_base =
-        (compile_untuned_default ~base:relink_base ()
-         [@searchless "a cache hit's relink: no search ran, and nothing is timed or stored"])
+        (* A cache hit's relink: no search ran, and nothing is timed or stored. *)
+        (Searchless.compile_untuned_default [@alert "-untimed_limits"]) ~inst ?name
+          ~base:relink_base ctx comp bindings
       in
       let cached =
         try_cache_replay ?name ~settings_guard ~cfg ~inst ~facts ~routine_name ~static_indices
@@ -4657,8 +4524,9 @@ module Make (D : Driver) = struct
           in
           check_settings_pre_search ~inst ~base:reached settings_guard;
           ships ~base:reached ~settings_guard inst reached (fun () ->
-              (compile_untuned_default ~base:reached ()
-               [@searchless "a refused lineage: no search runs, and nothing is timed or stored"]))
+              (* A refused lineage: no search runs, and nothing is timed or stored. *)
+              (Searchless.compile_untuned_default [@alert "-untimed_limits"]) ~inst ?name
+                ~base:reached ctx comp bindings)
       | None, Some result, _ -> result
       | None, None, Some (ab, entry) ->
           check_settings_pre_search ~inst ~base:(census base) settings_guard;
@@ -4680,7 +4548,8 @@ module Make (D : Driver) = struct
           let reached = census base in
           check_settings_pre_search ~inst ~base:reached settings_guard;
           ships ~base:reached ~settings_guard inst reached (fun () ->
-              compile_untuned_default ~base:reached ())
+              (Searchless.compile_untuned_default [@alert "-untimed_limits"]) ~inst ?name
+                ~base:reached ctx comp bindings)
       | None, None, None -> (
           let cache_replay_refusal = base.cache_replay_refusal in
           (* A rejected explicit schedule cannot justify admitting its smaller footprint for the
@@ -4864,4 +4733,153 @@ module Make (D : Driver) = struct
     match !(d.outcome) with
     | Some (Ok (Substituted _)) -> true
     | Some (Ok (As_reported _)) | Some (Error _) | None -> false
+
+  (* Only the untimed entry points below can use these choosers without a waiver. *)
+  open Model_untimed [@@alert "-untimed_limits"]
+
+  let seeded_transform = Searchless.seeded_transform [@alert "-untimed_limits"]
+
+  let seeded_default ?name ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?report ctx comp
+      bindings =
+    let choice = ref no_seeded_choice in
+    let emit () = Option.iter report ~f:(fun f -> f !choice) in
+    match
+      seeded_transform ?min_reduction ?seed_gate ?min_serial ?reduction_sink
+        ~on_choice:(fun c -> choice := c)
+        ctx bindings
+    with
+    | None ->
+        emit ();
+        D.compile ?name ctx comp bindings
+    | Some transform ->
+        let on_fallback exn =
+          logf "seeded_default: compiling the seeded pipeline FAILED (%s); recompiling the default"
+            (Exn.to_string exn);
+          choice := { no_seeded_choice with sd_fell_back = true }
+        in
+        compile_advisory ?name ~on_fallback
+          ~fallback_if:(fun () -> seeded_choice_changed !choice)
+          transform ctx comp bindings
+        |> report_or_release ~report:emit
+
+  (* The hermetic lowering under [decisions], in the form a compile under those placements hands its
+     transform ([D.lowered_transform_input]): what a decision-only reader must run [model_default]'s
+     selection on for its verdict to be the compile's. *)
+  let selection_input ?name ?(decisions = []) ~target ctx comp bindings =
+    D.lowered_transform_input
+      (D.lowered_for_decisions ?name ~decisions ~facts:target.mt_facts ~limits:target.mt_limits
+         ~accum_prec:target.mt_capabilities.Ir.Backend_intf.accum_prec ctx comp bindings)
+
+  let model_selection ?name ?(admit = fun _ -> true) ~target ctx comp bindings =
+    model_selection_of ~admit ~target ~static_indices:(Idx.bound_symbols bindings)
+      ~placement_surface:(fun () -> placement_surface ?name ~target ctx comp bindings)
+      ~selection_input:(fun ~decisions ->
+        selection_input ?name ~decisions ~target ctx comp bindings)
+
+  let model_default ?name ?admit ?report ctx comp bindings =
+    let emit r = Option.iter report ~f:(fun f -> f r) in
+    match model_selection ?name ?admit ~target:(model_target_of ctx) ctx comp bindings with
+    | None ->
+        emit no_selection;
+        D.compile ?name ctx comp bindings
+    | Some
+        {
+          sel_transforms = transforms;
+          sel_choice = choice;
+          sel_applied_pick = applied_pick;
+          sel_on_fallback = on_fallback;
+          sel_placement_pick = placement_pick;
+          sel_placement_rank_ms = placement_rank_ms;
+        } ->
+        (* With the model on the default pipeline (no sketch strictly improved on it, or the pick
+           failed validation above), the compile that just failed IS the fallback: retrying it would
+           duplicate an expensive failure and delay the honest error, so the exception propagates
+           instead. *)
+        let compile_from ?on_unrecovered base_ctx =
+          compile_advisory ?name ~on_fallback ?on_unrecovered
+            ~fallback_if:(fun () -> !applied_pick)
+            transforms base_ctx comp bindings
+        in
+        let result =
+          match placement_pick with
+          | None ->
+              let result = compile_from ctx in
+              choice := { !choice with mc_placement_rank_ms = placement_rank_ms };
+              result
+          | Some pick ->
+              (* A context of its own even for an empty pick: skipping would change only context
+                 identity, not the decisions. *)
+              let ctx' = D.decide_search ~skip_empty:false ctx pick in
+              let picked = ref true in
+              (* A CLASSIFIED rejection that [compile_advisory] had nothing to fall back to under
+                 the picked placements: [applied_pick] was false (the pick's win was the placement
+                 move itself, so the failing compile was already the default pipeline — under
+                 [ctx'], not under [ctx]), or its fallback to the default pipeline under [ctx']
+                 failed classified too. The pick is advisory, so abandon it and rerun the ordinary
+                 selection from the caller's own placements. Only the classified cause comes here
+                 (gh-ocannl-1390): a fatal failure — an untyped exception a transform or the builder
+                 raised, under [strict_failure_classification] — propagates, rather than being
+                 retried from the default placements as one more decline. *)
+              let on_unrecovered (classified : Outcome.classified_cause) =
+                logf
+                  "model_default: compiling under the picked placements FAILED (%s); recompiling \
+                   from the default placements"
+                  (Exn.to_string (Outcome.exception_of_cause classified.cause));
+                picked := false;
+                applied_pick := false;
+                compile_from ctx
+              in
+              (* gh-ocannl-1859: [ctx'] is this call's to give back. What it compiled holds it;
+                 otherwise nothing does, so it goes here. *)
+              let result =
+                match compile_from ~on_unrecovered ctx' with
+                | result ->
+                    if !picked then D.adopt_ancestor (fst result) ~ancestor:ctx'
+                    else release_quietly ~what:"an abandoned placement pick" ctx';
+                    result
+                | exception exn ->
+                    let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+                    release_quietly ~what:"a failed placement pick" ctx';
+                    Stdlib.Printexc.raise_with_backtrace exn backtrace
+              in
+              (* The emitted label carries the placement decision. *)
+              if !picked then
+                choice :=
+                  {
+                    !choice with
+                    mc_label = placements_label pick !choice.mc_label;
+                    mc_placement_rank_ms = placement_rank_ms;
+                  };
+              result
+        in
+        report_or_release ~report:(fun () -> emit !choice) result
+
+  let model_pick ?name ?target ctx comp bindings =
+    let target = match target with Some t -> t | None -> model_target_of ctx in
+    match model_selection ?name ~target ctx comp bindings with
+    | None -> no_selection
+    | Some { sel_transforms; sel_choice; sel_placement_pick; sel_placement_rank_ms; _ } ->
+        ignore
+          (Sched.or_raise_transform
+             (sel_transforms
+                (selection_input ?name ?decisions:sel_placement_pick ~target ctx comp bindings))
+            : LL.Scheduled.open_);
+        let choice = { !sel_choice with mc_placement_rank_ms = sel_placement_rank_ms } in
+        Option.value_map sel_placement_pick ~default:choice ~f:(fun decisions ->
+            { choice with mc_label = placements_label decisions choice.mc_label })
+
+  let model_explain ?name ?(coalesced = false) ?target ctx comp bindings =
+    let target = match target with Some t -> t | None -> model_target_of ctx in
+    let static_indices = Idx.bound_symbols bindings in
+    model_explain_of ~coalesced ~target ~static_indices ~selection_input:(fun () ->
+        selection_input ?name ~target ctx comp bindings)
+
+  let untuned_compile ?name ctx comp bindings =
+    if Lazy.force model_default_enabled then model_default ?name ctx comp bindings
+    else seeded_default ?name ctx comp bindings
 end
+
+(* Keep the flat public API out of the search's lexical scope. *)
+include Ranking_untimed [@@alert "-untimed_limits"]
+include Ranking_reporting [@@alert "-reporting_limits"]
+include Seeded_untimed [@@alert "-untimed_limits"]
