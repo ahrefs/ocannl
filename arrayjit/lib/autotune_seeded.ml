@@ -512,7 +512,10 @@ module Seeded_untimed = struct
         let stated override =
           match Ranking_override.force override with `Advisory -> false | `Off | `Value _ -> true
         in
-        let explicit = stated cache_capacity_override || stated cache_bandwidth_override in
+        let explicit =
+          stated Autotune_ranking.Ranking_untimed.cache_capacity_override
+          || stated Autotune_ranking.Ranking_untimed.cache_bandwidth_override
+        in
         match
           ( fst (Autotune_ranking.Ranking_untimed.ranking_capacity ~limits),
             Autotune_ranking.Ranking_untimed.ranking_cache_bandwidth ~limits )

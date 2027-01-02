@@ -38,7 +38,7 @@ val cache_capacity_of_string : string -> [ `Advisory | `Off | `Value of int ]
 
 (**/**)
 
-(* Search and calibration also consume the resolved readings and individual kernel legs. *)
+(* Search and calibration share the key-class envelope and the roofline bound. *)
 val envelope : limits:Ir.Backend_intf.hardware_limits -> float option * float option
 
 val summaries_roofline :
@@ -53,8 +53,6 @@ module Ranking_override : sig
   val force : 'a t -> 'a
 end
 
-val cache_capacity_override : [ `Advisory | `Off | `Value of int ] Ranking_override.t
-val cache_bandwidth_override : [ `Advisory | `Off | `Value of float ] Ranking_override.t
 val admission_rates : Ir.Cost_model.preset_rates -> Ir.Cost_model.rates
 
 type kernel_legs = {
@@ -200,6 +198,8 @@ module Ranking_untimed : sig
 
   (**/**)
 
+  val cache_capacity_override : [ `Advisory | `Off | `Value of int ] Ranking_override.t
+  val cache_bandwidth_override : [ `Advisory | `Off | `Value of float ] Ranking_override.t
   val ranking_mma_rate : limits:Ir.Backend_intf.hardware_limits -> float option
   val ranking_device_gather_rate : limits:Ir.Backend_intf.hardware_limits -> float option
   val ranking_transaction_rate : limits:Ir.Backend_intf.hardware_limits -> float option

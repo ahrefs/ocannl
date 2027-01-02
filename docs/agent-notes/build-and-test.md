@@ -254,16 +254,16 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - **A scan that DROPS edges to sanction something can pass wrongly** (gh-ocannl-1491). A reach
   check whose edges only accumulate errs toward refusal: what it misreads, it refuses. A sanction
   that cuts an edge errs the other way, so every spelling its recognizer misreads is a silent pass,
-  and review keeps finding another. `limits_field_classes` cut `tune`'s reach at
-  `seeded_transform`; narrowing the cut to the search-less fallback took seven rounds
+  and review keeps finding another. The retired call graph of `limits_field_classes` cut
+  `tune`'s reach at `seeded_transform`. Narrowing the cut to the search-less fallback took seven rounds
   (staging#1362: a wrapper, a bare reference read as a call, a decoy flag, a buried call, a
   shadowed `not`, a rebinding alias). Prefer pins that only add edges or refusals; where a cut is
   unavoidable, state in the first push the one direction it pins and keep its recognizer a closed
   list (Parsing sources in a scan). Pin what the cut trusts the same way: gh-ocannl-1570 bounded
   that fallback's callers by adding an edge back to the route from every caller the closed forms
-  do not cover. What syntax cannot decide (a path that tests no flag yet does not search) becomes
-  an in-place marker with a reason on the call, and a marker that sanctions nothing adds the edge
-  too.
+  did not cover. Where a path tested no flag yet did not search, an in-place marker gave the
+  reason. A marker that sanctioned nothing added the edge too. The compiler now guards the
+  fallback module with a fatal alert, waived at each permitted call (gh-ocannl-3235).
 - **For a D1 issue, document the list; add a scan only if it reuses an existing model UNCHANGED**
   (gh-ocannl-1535). A new reader of OCaml name resolution is open-ended, and each review round
   finds a form it misses: staging#1366's process-lifetime census widened `top_level_key_reach`

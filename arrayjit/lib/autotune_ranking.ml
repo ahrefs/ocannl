@@ -351,6 +351,11 @@ type kernel_legs = {
 let kernel_rank { kl_legs; _ } = Option.value ~default:0. (CM.ranking_seconds_of kl_legs)
 
 module Ranking_untimed = struct
+  (* Register these with the other overrides in diagnostic order, but expose them only here. Whether
+     either was stated affects the seeded gate even when its value is [none]. *)
+  let cache_capacity_override = cache_capacity_override
+  let cache_bandwidth_override = cache_bandwidth_override
+
   (* The module's one reading of the sealed component. *)
   let untimed_limits (limits : Ir.Backend_intf.hardware_limits) =
     (Ir.Backend_intf.untimed_limits [@alert "-untimed_limits"]) limits.untimed
