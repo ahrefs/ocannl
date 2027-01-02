@@ -839,6 +839,32 @@ let%track4_sexp lower_fetch ~placements ~array ~(fetch_op : fetch_op) ~dims : Lo
       @@ Low_level.unroll_dims dims ~body:(fun idcs ~offset ->
           set ~placements array idcs @@ Low_level.Constant values.(offset % size))
 
+let shares_storage ~placements target = function
+  | Node tn -> Tn.equal (resolved_buffer ~placements tn) (resolved_buffer ~placements target)
+  | Merge_buffer _ -> false
+
+(* A plain [=:] can read the cell it assigns. It cannot also rely on the old value of a cell another
+   iteration assigns (gh-ocannl-3246). Check one lowered assignment, before inlining: aliases have
+   become accesses of the parent, discarded operands are gone, and each concat block has its own
+   indices. A read must be safe against ALL the blocks, including a different block from the one it
+   occurs in. *)
+let check_self_assignment llc =
+  let open Affine in
+  let writes, reads = List.partition_tf (Low_level.affine_accesses llc) ~f:(fun a -> a.a_write) in
+  List.iter reads ~f:(fun read ->
+      List.iter writes ~f:(fun write ->
+          let tn = write.a_tn in
+          if
+            Tn.equal tn read.a_tn
+            && may_read_other_iteration ~dims:(Lazy.force tn.dims) ~read ~write
+          then
+            raise
+            @@ Utils.User_error
+                 (Stdlib.Format.asprintf
+                    "=: may read a cell of %a that another iteration writes. Assign to another \
+                     tensor instead."
+                    Tn.Debug_name.pp (Tn.debug_name tn))))
+
 (* gh-ocannl-1485: each assignment's lowering is held to the slice-alias invariant where it is
    produced, so a write or read path that forgets [resolve_alias] is refused naming the assignment,
    rather than lowering to an access of a bufferless view (gh-ocannl-1475).
@@ -848,6 +874,11 @@ let check_lowered ~placements (leaf : leaf) (llc : Low_level.t) : Low_level.t =
     (Low_level.slice_alias_violation ~alias_of:(Tn.Placements.alias_of_open placements) llc)
     ~f:(fun msg ->
       invalid_arg ("Assignments.to_low_level: in the lowering of " ^ describe_leaf leaf ^ ", " ^ msg));
+  (match leaf with
+  | Accum_op { initialize_neutral = false; accum = Arg2; lhs; rhs; _ } ->
+      if List.exists (buffers_of_accum_rhs rhs) ~f:(shares_storage ~placements lhs) then
+        check_self_assignment llc
+  | _ -> ());
   llc
 
 (* An initialization pass fills only the cells the accumulation can reach. An axis of [tn] indexed
@@ -917,12 +948,8 @@ let%track4_sexp neutral_init ~placements ~static_indices ~(projections : Indexin
    one parent count as one storage: whether they overlap is known only at run time, and where they
    do not, the clear changes no value. A merge buffer is storage of its own. *)
 let needs_neutral_init ~placements ~initialize_neutral ~target ~operands projections =
-  let reads_target = function
-    | Node tn -> Tn.equal (resolved_buffer ~placements tn) (resolved_buffer ~placements target)
-    | Merge_buffer _ -> false
-  in
   initialize_neutral
-  && (Array.exists operands ~f:reads_target
+  && (Array.exists operands ~f:(shares_storage ~placements target)
      || Option.value_map projections ~default:true ~f:(fun proj ->
          not (Affine.is_surjective proj && Affine.is_injective proj)))
 

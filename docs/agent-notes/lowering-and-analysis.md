@@ -876,6 +876,9 @@ files.
   never for `Sub`, `Div` and `ToPowOf`, whose identity is on the right. `x =:- w` used to store `+w`
   at an axis of size 1 and `-(w1 + w2)` at size 2. `test/operations/accum_neutral_store.ml` runs
   every initializing `%cd` operator both ways, and the reverse scatter.
+- **Plain `=:` takes no snapshot** (gh-ocannl-3246). `Assignments.check_self_assignment` uses
+  `Affine.may_read_other_iteration` on the lowered accesses. Two `@|` views of one parent may
+  select the same row. This check sees only direct operands, before inlining.
 - **The clear is dropped only where no operand can see it** (gh-ocannl-3244): `needs_neutral_init`,
   the one decision of `loop_accum` and `loop_accum_rev`, keeps it when an operand's storage is the
   target's after `resolve_alias`, however well the projection is covered. `x =:+ x * y` used to give

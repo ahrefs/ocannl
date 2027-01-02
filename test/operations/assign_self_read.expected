@@ -1,0 +1,12 @@
+transpose: true
+transpose through two views: true
+column into overlapping row: true
+row reduced onto its diagonal cell: true
+a reduction revisits the same self-read: true
+swap concatenated segments: true
+transpose into another tensor: true
+disjoint rows: true
+pointwise update: true
+pointwise update across concatenation blocks: true
+pointwise through views of the same row: true
+pointwise through views of different rows: true
