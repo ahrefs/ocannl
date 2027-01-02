@@ -58,3 +58,27 @@ a primitive that is not applied: translated: true
 an escaped call: translated: true
 a copy, beside a parameter id: translated: true
 ppx_ocannl %cd: ( **. ) stands for the operation of %cd here, and not for the ( **. ) that the definition binds. Rename your own: under a name that %cd does not have, it is called
+own: (t1 **. t2 : Tensor.t): true
+ordinary: (power t1 t2 : Tensor.t): true
+inner parameter: ((fun ( **. ) -> t1 **. t2) pow : Tensor.t): true
+inner pattern: (match pow with ( **. ) -> t1 **. t2 : Tensor.t): true
+DSL open: (NTDSL.O.(!.c) : Tensor.t): true
+own: (f (!.t1) t2 : Tensor.t): true
+own: (f (!..t1) t2 : Tensor.t): true
+ordinary: (f (embed t1) t2 : Tensor.t): true
+own: (f (t1 ++ "ij => ji") t2 : Tensor.t): true
+own: (f (t1 @^^ "ij => ji") t2 : Tensor.t): true
+ordinary: (f (unary t1 "ij => ji") t2 : Tensor.t): true
+own: (f (t1 +* spec t1) t2 : Tensor.t): true
+own: (f (t1 @^+ spec t1) t2 : Tensor.t): true
+own: (f (t1 +++ spec t1) t2 : Tensor.t): true
+ordinary: (f (binary t1 (spec t1)) t2 : Tensor.t): true
+qualified: (Stdlib.( |> ) (!.c) f : Tensor.t): true
+own: (!.c |> f): true
+ordinary: pipe (!.c) f: true
+own: (f @@ !.c): true
+ordinary: apply f (!.c): true
+own: ((!.c |> f) : Tensor.t): true
+ordinary: (pipe (!.c) f : Tensor.t): true
+own: ((f @@ !.c) : Tensor.t): true
+ordinary: (apply f (!.c) : Tensor.t): true

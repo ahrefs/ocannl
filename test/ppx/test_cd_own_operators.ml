@@ -1,7 +1,8 @@
 (* [%cd] replaces some operators by its own operations, whatever their names are bound to. Where the
    definition binds such a name, [%cd] refuses the use with an error that names it (gh-ocannl-3227).
    The operators are read from the tables of the PPX, so a new entry is covered here too. What [%cd]
-   calls instead is checked by value in [test_operand_own_names].
+   leaves as written must get the same projection as a call to an ordinary function
+   (gh-ocannl-3266).
 
    Not covered: names from an [open] of any module but the [O] of a DSL, which the PPX cannot see;
    [%cd]'s special identifiers ([v], [t1], ...), which are no operators; and named einsum functions
@@ -131,3 +132,40 @@ let () =
   accepted "an escaped call" "fun ( **. ) -> x =: [%oc a **. 2.0]";
   accepted "a copy, beside a parameter id" "fun id -> x =: a";
   errors "fun ~pow:( **. ) ~t ~t1 ~projections -> v =: t1 **. 2.0" |> List.iter ~f:print_endline
+
+(* Check both spellings against the expected verdict. The operand text in a diagnostic differs. *)
+let () =
+  let conflict = Some "conflicting slots (rhs1, rhs2)" in
+  let unknown = Some "insufficient slot filler information" in
+  let check what expected binder rhs =
+    let source = Printf.sprintf "fun %s ~t ~t1 ~t2 ~projections -> v =: %s" binder rhs in
+    let label = Printf.sprintf "%s: %s" what rhs in
+    match expected with
+    | None -> p label (accepts source)
+    | Some substring -> p_all label (errors source) ~f:(String.is_substring ~substring)
+  in
+  let written rhs = "(" ^ rhs ^ " : Tensor.t)" in
+  check "own" conflict "~pow:( **. )" (written "t1 **. t2");
+  check "ordinary" conflict "~power" (written "power t1 t2");
+  check "inner parameter" conflict "~pow" (written "(fun ( **. ) -> t1 **. t2) pow");
+  check "inner pattern" conflict "~pow" (written "match pow with ( **. ) -> t1 **. t2");
+  check "DSL open" None "~embed:( !. )" (written "NTDSL.O.(!.c)");
+  (* Pair the result with [t2] to distinguish RHS1 from any other accepted projection. *)
+  let beside_t2 rhs = written ("f (" ^ rhs ^ ") t2") in
+  let own op rhs = check "own" conflict ("~op:" ^ spelled op) (beside_t2 rhs) in
+  List.iter [ "!."; "!.." ] ~f:(fun op -> own op (op ^ "t1"));
+  check "ordinary" conflict "~embed" (beside_t2 "embed t1");
+  (* The second argument of a binary operator is an ordinary OCaml application. *)
+  List.iter Einsum_parser.unary_operator_functions ~f:(fun (op, _) ->
+      own op ("t1 " ^ op ^ {| "ij => ji"|}));
+  check "ordinary" conflict "~unary" (beside_t2 {|unary t1 "ij => ji"|});
+  List.iter Einsum_parser.binary_operator_functions ~f:(fun (op, _) ->
+      own op ("t1 " ^ op ^ " spec t1"));
+  check "ordinary" conflict "~binary" (beside_t2 "binary t1 (spec t1)");
+  (* Only true application can ignore the unknown function slot beside a scalar. *)
+  check "qualified" None "~pipe:( |> )" (written "Stdlib.( |> ) (!.c) f");
+  List.iter [ Fn.id; written ] ~f:(fun wrap ->
+      check "own" unknown "~pipe:( |> )" (wrap "(!.c |> f)");
+      check "ordinary" unknown "~pipe" (wrap "pipe (!.c) f");
+      check "own" unknown "~apply:( @@ )" (wrap "(f @@ !.c)");
+      check "ordinary" unknown "~apply" (wrap "apply f (!.c)"))

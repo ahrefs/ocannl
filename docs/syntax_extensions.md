@@ -370,6 +370,8 @@ Advanced note: when a `~projections` parameter is in scope but no assignment-spe
 
 Any other use of the name is OCaml's to resolve, and goes to your own: in `dst =: relu (add a b)` the assignment applies `relu`, and `add` is the parameter.
 
+Where the call is left as written, an operator the definition binds gets the same projection check as an ordinary function (gh-ocannl-3266). In `let%cd f ~pow:( **. ) ~t ~t1 ~t2 ~projections = v =: (t1 **. t2 : Tensor.t)`, the type constraint leaves the call intact. Both arguments count, so the slots conflict just as in `power t1 t2`. This also applies to a locally bound `|>` or `@@`, whose two arguments both count as operands.
+
 The binders are function parameters and the patterns of `match` and `function` cases, as `%cd` has no local `let`. After an `open` of the `O` module of a `TDSL` or `NTDSL`, the names that `O` binds are the DSL's again: `NTDSL.O.(dst =: a **. 2.0)` is the DSL's power, whatever `**.` is outside. `%cd` cannot see which names any other `open` brings in: there it still refuses the names that the definition binds, and takes the others for its own operators. The special identifiers, such as `v` and `t1`, are not operators: their meaning in `%cd` holds also for parameters.
 
 ### Projection slot detection by naming convention
