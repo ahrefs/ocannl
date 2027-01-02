@@ -1025,6 +1025,14 @@ escape the call: <code>dst =: [%oc a **. 2.0]</code>.</p>
 <p>Any other use of the name is OCaml’s to resolve, and goes to your
 own: in <code>dst =: relu (add a b)</code> the assignment applies
 <code>relu</code>, and <code>add</code> is the parameter.</p>
+<p>Where the call is left as written, an operator the definition binds
+gets the same projection check as an ordinary function (gh-ocannl-3266).
+In
+<code>let%cd f ~pow:( **. ) ~t ~t1 ~t2 ~projections = v =: (t1 **. t2 : Tensor.t)</code>,
+the type constraint leaves the call intact. Both arguments count, so the
+slots conflict just as in <code>power t1 t2</code>. This also applies to
+a locally bound <code>|&gt;</code> or <code>@@</code>, whose two
+arguments both count as operands.</p>
 <p>The binders are function parameters and the patterns of
 <code>match</code> and <code>function</code> cases, as <code>%cd</code>
 has no local <code>let</code>. After an <code>open</code> of the
