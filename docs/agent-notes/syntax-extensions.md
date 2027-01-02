@@ -457,7 +457,10 @@ files.
   the result's slot (the power gradient's constant `p_t` beside `t1`, gh-ocannl-3142).
   Filter before flattening so an inner branch conflict survives. `as_written_slot` looks
   through constraints and arbitrary calls without translating OCaml data such as label lists
-  or registering bindings. Escapes stay opaque. Both einsum operators and direct named
+  or registering bindings. Keep `own` separate from `bound` there (gh-ocannl-3266). A parameter
+  `t1` still names a slot, while an inner pattern's `t1` hides it. Either binder's operator is an
+  ordinary call, including `|>` and `@@` in `call_slot`. Only the built-in application operators
+  can complete a partial einsum. Escapes stay opaque. Both einsum operators and direct named
   einsums need matching parsed axes for each named operand. Qualified calls use the same
   slot check, even though only unqualified names trigger spec substitution. Applying
   metadata first, as in `(NTDSL.einsum1 ~label) spec t1 ()`, preserves the name and

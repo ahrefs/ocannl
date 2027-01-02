@@ -724,14 +724,16 @@ let is_spec_argument = function (Labelled "spec" | Optional "spec"), _ -> true |
 
 (* Slot selection also sees qualified calls. Spec substitution remains restricted to the unqualified
    functions recognized by [named_form_spec]. *)
-let rec call_name fn =
+let rec call_name ~own fn =
   match fn.pexp_desc with
+  (* An own [|>] or [@@] takes two arguments. Neither is the head of a call. *)
+  | Pexp_ident { txt = Lident name; _ } when Set.mem own name && is_operator name -> None
   | Pexp_ident { txt = Lident name | Ldot (_, name); _ } -> Some name
-  | Pexp_constraint (fn, _) | Pexp_open (_, fn) -> call_name fn
+  | Pexp_constraint (fn, _) | Pexp_open (_, fn) -> call_name ~own fn
   (* In [(einsum1 ~label) spec t1] the first positional argument still supplies the spec. *)
   | Pexp_apply (fn, args)
     when List.for_all args ~f:(function Nolabel, _ -> false | arg -> not (is_spec_argument arg)) ->
-      call_name fn
+      call_name ~own fn
   | _ -> None
 
 (* A positional spec can precede its operands across several calls. Only a direct application
@@ -749,7 +751,7 @@ let apply_slot ~head operands labelled =
       named_einsum_slot prev.spec (prev.supplied @ operands) (prev.labelled @ labelled)
   | _ -> application_slot ~head (operands @ labelled)
 
-let call_slot expr ~head slots =
+let call_slot ~own expr ~head slots =
   match expr.pexp_desc with
   | Pexp_apply (fn, args) -> (
       let parts () =
@@ -763,7 +765,7 @@ let call_slot expr ~head slots =
         | ([%expr ()], _) :: rest -> List.rev_map rest ~f:snd
         | _ -> List.map args ~f:snd
       in
-      match (call_name fn, slots) with
+      match (call_name ~own fn, slots) with
       | Some "@@", [ f; x ] | Some "|>", [ x; f ] -> apply_slot ~head:f [ x ] []
       | Some name, _
         when List.mem Einsum_parser.named_spec_functions name ~equal:String.equal
@@ -789,25 +791,35 @@ let call_slot expr ~head slots =
           | _ -> application_slot ~head slots))
   | _ -> assert false
 
+(* Under [NTDSL.O], a name that [O] binds is the DSL's again. What another module binds is unknown
+   here. *)
+let own_under_open own decl =
+  if Option.is_some (opened_dsl_o decl) then Set.filter own ~f:(Fn.non bound_by_dsl_o) else own
+
 (* Do not translate held-back arguments, even speculatively: translation can register bindings and
    would give plain OCaml numbers and lists tensor semantics. *)
-let rec as_written_slot ~identifier ~bound expr =
-  let read = as_written_slot ~identifier ~bound in
-  let bind bound pat = Set.union bound (collect_pat_idents pat) in
-  let cases bound cs =
+let rec as_written_slot ~identifier ~own ~bound expr =
+  let read = as_written_slot ~identifier ~own ~bound in
+  (* Only inner bindings hide slot names like [t1]. Both inner and enclosing bindings can supply an
+     operator that OCaml will call instead of the DSL's (gh-ocannl-3266). *)
+  let bind (own, bound) pat =
+    let names = collect_pat_idents pat in
+    (Set.union own names, Set.union bound names)
+  in
+  let cases scope cs =
     agreed_slot
-      (List.map cs ~f:(fun c -> as_written_slot ~identifier ~bound:(bind bound c.pc_lhs) c.pc_rhs))
+      (List.map cs ~f:(fun c ->
+           let own, bound = bind scope c.pc_lhs in
+           as_written_slot ~identifier ~own ~bound c.pc_rhs))
   in
   match expr with
   | { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ } ->
       if Set.mem bound name then Undet else identifier expr
-  | [%expr !.[%e? _]] | [%expr !..[%e? _]] -> Scalar
-  | [%expr [%e? x] **. [%e? _]]
-  | [%expr [%e? x].value]
-  | [%expr [%e? x].grad]
-  | [%expr [%e? x].merge] ->
-      read x
-  | _ when Option.is_some (recognize_einsum expr) ->
+  | [%expr !.[%e? _]] when not (Set.mem own "!.") -> Scalar
+  | [%expr !..[%e? _]] when not (Set.mem own "!..") -> Scalar
+  | [%expr [%e? x] **. [%e? _]] when not (Set.mem own "**.") -> read x
+  | [%expr [%e? x].value] | [%expr [%e? x].grad] | [%expr [%e? x].merge] -> read x
+  | _ when Option.exists (recognize_einsum expr) ~f:(fun form -> not (Set.mem own form.op_ident)) ->
       let form = Option.value_exn (recognize_einsum expr) in
       einsum_slot form.spec
         (match form.operands with
@@ -818,21 +830,22 @@ let rec as_written_slot ~identifier ~bound expr =
       | Pexp_apply (fn, args) ->
           let specs, args = List.partition_tf args ~f:is_spec_argument in
           let slots = List.map args ~f:(fun (_, a) -> read a) in
-          if List.is_empty specs then call_slot expr ~head:(read fn) slots
+          if List.is_empty specs then call_slot ~own expr ~head:(read fn) slots
           else application_slot ~head:Labelled_spec (read fn :: slots)
-      | Pexp_constraint (x, _) | Pexp_open (_, x) | Pexp_letmodule (_, _, x) -> read x
+      | Pexp_constraint (x, _) | Pexp_letmodule (_, _, x) -> read x
+      | Pexp_open (decl, x) -> as_written_slot ~identifier ~own:(own_under_open own decl) ~bound x
       | Pexp_function (params, _, body) -> (
-          let bound =
-            List.fold params ~init:bound ~f:(fun bound p ->
+          let own, bound =
+            List.fold params ~init:(own, bound) ~f:(fun scope p ->
                 match p.pparam_desc with
-                | Pparam_val (_, _, pat) -> bind bound pat
-                | Pparam_newtype _ -> bound)
+                | Pparam_val (_, _, pat) -> bind scope pat
+                | Pparam_newtype _ -> scope)
           in
           match body with
-          | Pfunction_body x -> as_written_slot ~identifier ~bound x
-          | Pfunction_cases (cs, _, _) -> cases bound cs)
+          | Pfunction_body x -> as_written_slot ~identifier ~own ~bound x
+          | Pfunction_cases (cs, _, _) -> cases (own, bound) cs)
       | Pexp_ifthenelse (_, a, Some b) -> agreed_slot [ read a; read b ]
-      | Pexp_match (_, cs) -> cases bound cs
+      | Pexp_match (_, cs) -> cases (own, bound) cs
       | Pexp_constant _ | Pexp_construct _ | Pexp_variant _ | Pexp_array _ -> Nonslot
       | _ -> Undet)
 
@@ -2150,7 +2163,7 @@ let translate ?ident_label (expr : expression) : result =
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
         let res3 = loop ~proj_in_scope expr3 in
-        let slot = call_slot expr ~head:res1.slot [ res2.slot; res3.slot ] in
+        let slot = call_slot ~own expr ~head:res1.slot [ res2.slot; res3.slot ] in
         let typ =
           match (res1.typ, res2.typ, res3.typ) with
           | Error, _, _ | _, Error, _ | _, _, Error -> Error
@@ -2166,7 +2179,7 @@ let translate ?ident_label (expr : expression) : result =
     | [%expr [%e? expr1] [%e? expr2]] ->
         let res1 = loop ~proj_in_scope expr1 in
         let res2 = loop ~proj_in_scope expr2 in
-        let slot = call_slot expr ~head:res1.slot [ res2.slot ] in
+        let slot = call_slot ~own expr ~head:res1.slot [ res2.slot ] in
         let typ =
           match (res1.typ, res2.typ) with
           | Error, _ | _, Error -> Error
@@ -2319,12 +2332,7 @@ let translate ?ident_label (expr : expression) : result =
                   declaration { ident } or bind outside the %%cd payload";
         }
     | { pexp_desc = Pexp_open (decl, expr1); _ } ->
-        (* Under [NTDSL.O], a name that [O] binds is the DSL's again. What another module binds is
-           unknown here. *)
-        let own =
-          if Option.is_some (opened_dsl_o decl) then Set.filter own ~f:(Fn.non bound_by_dsl_o)
-          else own
-        in
+        let own = own_under_open own decl in
         let res1 = transl ~bad_pun_hints ~own ~proj_in_scope expr1 in
         let wrap = retarget_opened_dsl expr decl in
         { res1 with typ = wrap_expr_type ~wrap res1.typ; expr = wrap res1.expr }
@@ -2336,7 +2344,7 @@ let translate ?ident_label (expr : expression) : result =
         (* A named einsum form's literal spec reads identifiers as an operator's does, here and in
            the application arms above (gh-ocannl-2060). *)
         let slot =
-          as_written_slot expr
+          as_written_slot ~own expr
             ~bound:(Set.empty (module String))
             ~identifier:(fun id -> (loop ~proj_in_scope id).slot)
         in
