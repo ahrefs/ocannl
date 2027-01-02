@@ -5,6 +5,10 @@
 ; (gh-ocannl-726) and the focused aggregate families (gh-ocannl-783) are built on them. The `dune`
 ; constraint in the generated opam files follows this line, so declaring 3.18 while requiring 3.20
 ; promised a toolchain on which `@metal-codegen` reaches nothing.
+;
+; The `< 3.26` cap on the packages' `dune` is temporary (gh-ocannl-3308): 3.26 no longer lists
+; source-copy rules in `dune rules`, which `tools/affected-tests.sh` reads. Lift it together with
+; the `"dune<3.26"` installs in .github/workflows/ci.yml once the tools read 3.26.
 
 ; Hide undeclared transitive include directories; explicit re-exports and ppx runtimes stay visible.
 ; The compile controls in test/operations/explicit_library_deps pin this policy.
@@ -48,7 +52,8 @@
  (depends
   (ocaml
    (>= 5.3.0))
-  dune
+  (dune
+   (< 3.26))
   (base
    (>= v0.17.0))
   (ctypes
@@ -149,7 +154,8 @@
  (depends
   (ocaml
    (>= 5.3.0))
-  dune
+  (dune
+   (< 3.26))
   dune-site
   (ocamlfind :with-test)
   (base
