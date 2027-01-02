@@ -66,13 +66,13 @@ DSL open: (NTDSL.O.(!.c) : Tensor.t): true
 own: (f (!.t1) t2 : Tensor.t): true
 own: (f (!..t1) t2 : Tensor.t): true
 ordinary: (f (embed t1) t2 : Tensor.t): true
-own: (t1 ++ "ij => ji" : Tensor.t): true
-own: (t1 @^^ "ij => ji" : Tensor.t): true
-ordinary: (unary t1 "ij => ji" : Tensor.t): true
-own: (t1 +* spec t1 : Tensor.t): true
-own: (t1 @^+ spec t1 : Tensor.t): true
-own: (t1 +++ spec t1 : Tensor.t): true
-ordinary: (binary t1 (spec t1) : Tensor.t): true
+own: (f (t1 ++ "ij => ji") t2 : Tensor.t): true
+own: (f (t1 @^^ "ij => ji") t2 : Tensor.t): true
+ordinary: (f (unary t1 "ij => ji") t2 : Tensor.t): true
+own: (f (t1 +* spec t1) t2 : Tensor.t): true
+own: (f (t1 @^+ spec t1) t2 : Tensor.t): true
+own: (f (t1 +++ spec t1) t2 : Tensor.t): true
+ordinary: (f (binary t1 (spec t1)) t2 : Tensor.t): true
 qualified: (Stdlib.( |> ) (!.c) f : Tensor.t): true
 own: (!.c |> f): true
 ordinary: pipe (!.c) f: true

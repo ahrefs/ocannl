@@ -812,14 +812,25 @@ let rec as_written_slot ~identifier ~own ~bound expr =
            let own, bound = bind scope c.pc_lhs in
            as_written_slot ~identifier ~own ~bound c.pc_rhs))
   in
+  let call fn args =
+    let specs, args = List.partition_tf args ~f:is_spec_argument in
+    let slots = List.map args ~f:(fun (_, a) -> read a) in
+    if List.is_empty specs then call_slot ~own expr ~head:(read fn) slots
+    else application_slot ~head:Labelled_spec (read fn :: slots)
+  in
   match expr with
   | { pexp_desc = Pexp_ident { txt = Lident name; _ }; _ } ->
       if Set.mem bound name then Undet else identifier expr
-  | [%expr !.[%e? _]] when not (Set.mem own "!.") -> Scalar
-  | [%expr !..[%e? _]] when not (Set.mem own "!..") -> Scalar
-  | [%expr [%e? x] **. [%e? _]] when not (Set.mem own "**.") -> read x
-  | [%expr [%e? x].value] | [%expr [%e? x].grad] | [%expr [%e? x].merge] -> read x
-  | _ when Option.exists (recognize_einsum expr) ~f:(fun form -> not (Set.mem own form.op_ident)) ->
+  | { pexp_desc = Pexp_apply (fn, args); _ }
+    when Option.exists (replaced_operator expr) ~f:(Set.mem own) ->
+      call fn args
+  | [%expr !.[%e? _]] | [%expr !..[%e? _]] -> Scalar
+  | [%expr [%e? x] **. [%e? _]]
+  | [%expr [%e? x].value]
+  | [%expr [%e? x].grad]
+  | [%expr [%e? x].merge] ->
+      read x
+  | _ when Option.is_some (recognize_einsum expr) ->
       let form = Option.value_exn (recognize_einsum expr) in
       einsum_slot form.spec
         (match form.operands with
@@ -827,11 +838,7 @@ let rec as_written_slot ~identifier ~own ~bound expr =
         | Einsum_binary (x, y) -> [ read x; read y ])
   | _ -> (
       match expr.pexp_desc with
-      | Pexp_apply (fn, args) ->
-          let specs, args = List.partition_tf args ~f:is_spec_argument in
-          let slots = List.map args ~f:(fun (_, a) -> read a) in
-          if List.is_empty specs then call_slot ~own expr ~head:(read fn) slots
-          else application_slot ~head:Labelled_spec (read fn :: slots)
+      | Pexp_apply (fn, args) -> call fn args
       | Pexp_constraint (x, _) | Pexp_letmodule (_, _, x) -> read x
       | Pexp_open (decl, x) -> as_written_slot ~identifier ~own:(own_under_open own decl) ~bound x
       | Pexp_function (params, _, body) -> (

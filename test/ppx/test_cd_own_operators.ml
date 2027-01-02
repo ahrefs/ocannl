@@ -145,21 +145,23 @@ let () =
     | Some substring -> p_all label (errors source) ~f:(String.is_substring ~substring)
   in
   let written rhs = "(" ^ rhs ^ " : Tensor.t)" in
-  let own expected op rhs = check "own" expected ("~op:" ^ spelled op) (written rhs) in
   check "own" conflict "~pow:( **. )" (written "t1 **. t2");
   check "ordinary" conflict "~power" (written "power t1 t2");
   check "inner parameter" conflict "~pow" (written "(fun ( **. ) -> t1 **. t2) pow");
   check "inner pattern" conflict "~pow" (written "match pow with ( **. ) -> t1 **. t2");
   check "DSL open" None "~embed:( !. )" (written "NTDSL.O.(!.c)");
-  List.iter [ "!."; "!.." ] ~f:(fun op -> own conflict op ("f (" ^ op ^ "t1) t2"));
-  check "ordinary" conflict "~embed" (written "f (embed t1) t2");
+  (* Pair the result with [t2] to distinguish RHS1 from any other accepted projection. *)
+  let beside_t2 rhs = written ("f (" ^ rhs ^ ") t2") in
+  let own op rhs = check "own" conflict ("~op:" ^ spelled op) (beside_t2 rhs) in
+  List.iter [ "!."; "!.." ] ~f:(fun op -> own op (op ^ "t1"));
+  check "ordinary" conflict "~embed" (beside_t2 "embed t1");
   (* The second argument of a binary operator is an ordinary OCaml application. *)
   List.iter Einsum_parser.unary_operator_functions ~f:(fun (op, _) ->
-      own None op ("t1 " ^ op ^ {| "ij => ji"|}));
-  check "ordinary" None "~unary" (written {|unary t1 "ij => ji"|});
+      own op ("t1 " ^ op ^ {| "ij => ji"|}));
+  check "ordinary" conflict "~unary" (beside_t2 {|unary t1 "ij => ji"|});
   List.iter Einsum_parser.binary_operator_functions ~f:(fun (op, _) ->
-      own None op ("t1 " ^ op ^ " spec t1"));
-  check "ordinary" None "~binary" (written "binary t1 (spec t1)");
+      own op ("t1 " ^ op ^ " spec t1"));
+  check "ordinary" conflict "~binary" (beside_t2 "binary t1 (spec t1)");
   (* Only true application can ignore the unknown function slot beside a scalar. *)
   check "qualified" None "~pipe:( |> )" (written "Stdlib.( |> ) (!.c) f");
   List.iter [ Fn.id; written ] ~f:(fun wrap ->
