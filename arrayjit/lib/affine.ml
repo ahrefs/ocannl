@@ -1279,9 +1279,9 @@ let within_statement ~(write : path_comp list) (path : path_comp list) : bool =
 
 (* Each side's loop symbols range over that side's own bounds ([pair_conflict]'s per-side ranges),
    so a symbol both sides bind with different bounds keeps both. *)
-let may_touch_same_cell ?(static_range = fun _ -> None) ~dims (a : 'tn access) (b : 'tn access) :
-    bool =
-  if a.a_whole || b.a_whole then true
+let access_pair_conflict ?(static_range = fun _ -> None) ~dims ~pairs (a : 'tn access)
+    (b : 'tn access) =
+  if a.a_whole || b.a_whole then Cross_thread "whole-node access"
   else
     (* Each side's own loop bounds, the static range beyond them: they range the side's symbols in
        the pair solver and prove its run's no-spill in the view. *)
@@ -1296,12 +1296,27 @@ let may_touch_same_cell ?(static_range = fun _ -> None) ~dims (a : 'tn access) (
     in
     let dup_left s = Loop_chain.mem a.a_loops s in
     let dup_right s = Loop_chain.mem b.a_loops s in
-    match
-      pair_conflict ~left_range:(side_range a) ~right_range:(side_range b) ~dup_left ~dup_right
-        ~pairs:[] ~left:(side_view a) ~right:(side_view b)
-    with
-    | Disjoint -> false
-    | Same_thread | Cross_thread _ -> true
+    pair_conflict ~left_range:(side_range a) ~right_range:(side_range b) ~dup_left ~dup_right ~pairs
+      ~left:(side_view a) ~right:(side_view b)
+
+let may_touch_same_cell ?static_range ~dims a b =
+  match access_pair_conflict ?static_range ~dims ~pairs:[] a b with
+  | Disjoint -> false
+  | Same_thread | Cross_thread _ -> true
+
+let may_read_other_iteration ~dims ~read ~write =
+  if not (within_statement ~write:write.a_path read.a_path) then
+    may_touch_same_cell ~dims read write
+  else
+    (* The write's loops identify an iteration, including any reduction index absent from both maps.
+       Loops inside an inlined operand vary independently on the read side. *)
+    match Loop_chain.to_alist write.a_loops with
+    | [] -> false
+    | loops -> (
+        let pairs = List.map loops ~f:(fun (s, _) -> (s, s)) in
+        match access_pair_conflict ~dims ~pairs read write with
+        | Disjoint | Same_thread -> false
+        | Cross_thread _ -> true)
 
 (** {2 The containment query}
 

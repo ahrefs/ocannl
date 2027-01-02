@@ -591,6 +591,13 @@ val may_touch_same_cell :
     access is viewed as a [Run] of its length ({!vec_view}), its own loop bounds proving whether the
     run stays inside its minor coordinate; whole-node accesses count as overlapping. *)
 
+val may_read_other_iteration : dims:Indexing.Dims.t -> read:'tn access -> write:'tn access -> bool
+(** For accesses to one node in the same {!Low_level.affine_accesses} traversal, could [read] see a
+    cell assigned by a different instance of [write]? Inside the write's statement (including an
+    inlined scope), a common cell is safe only if it forces every enclosing loop index of the write
+    to agree. Across statements only proven disjointness suffices. A caller checking for a clear
+    visible even to the same iteration uses {!may_touch_same_cell}. *)
+
 val vec_runs_disjoint : dims:Indexing.Dims.t -> 'tn access -> bool
 (** Whether the runs of a vectorized access ([a_vec_last]) are pairwise disjoint in the node's flat
     cell space — the access then touches exactly [base image * a_vec_len] distinct cells

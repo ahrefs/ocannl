@@ -87,6 +87,12 @@ let () =
     [| 1.; 2.; 3.; 1.; 2.; 3.; 7.; 8.; 9. |];
   let twice = Array.map ~f:(fun x -> x +. x) in
   check "pointwise update" (direct "assign_update" (fun m -> [%cd m =: m + m])) (twice old);
+  check "pointwise update across concatenation blocks"
+    (direct "assign_segment_update" (fun m ->
+         let%cd comp = m =: m + m ~logic:"a^b, i; a^b, i => a^b, i" [ "a" ] in
+         Shape.set_dim a 1;
+         comp))
+    (twice old);
   let update x y = [%cd x =: y + y] in
   check "pointwise through views of the same row" (views "assign_same" 0 update)
     (Array.append (twice old) other);

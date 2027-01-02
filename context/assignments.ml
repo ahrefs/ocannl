@@ -851,28 +851,13 @@ let shares_storage ~placements target = function
 let check_self_assignment llc =
   let open Affine in
   let writes, reads = List.partition_tf (Low_level.affine_accesses llc) ~f:(fun a -> a.a_write) in
-  let conflict ~dims read write =
-    if not (same_statement read.a_path write.a_path) then may_touch_same_cell ~dims read write
-    else
-      (* Compare two independent iterations of the same nest. Even identical maps can overlap across
-         iterations if they omit a reduction index. Slice indices are shared parameters: distinct
-         rows either coincide for the whole launch or never do. *)
-      let loops = write.a_loops in
-      let range = Loop_chain.find loops and varies = Loop_chain.mem loops in
-      let pairs = List.map (Loop_chain.to_alist loops) ~f:(fun (s, _) -> (s, s)) in
-      (not (List.is_empty pairs))
-      &&
-      match
-        pair_conflict ~left_range:range ~right_range:range ~dup_left:varies ~dup_right:varies ~pairs
-          ~left:(view ~dims read.a_map) ~right:(view ~dims write.a_map)
-      with
-      | Disjoint | Same_thread -> false
-      | Cross_thread _ -> true
-  in
   List.iter reads ~f:(fun read ->
       List.iter writes ~f:(fun write ->
           let tn = write.a_tn in
-          if Tn.equal tn read.a_tn && conflict ~dims:(Lazy.force tn.dims) read write then
+          if
+            Tn.equal tn read.a_tn
+            && may_read_other_iteration ~dims:(Lazy.force tn.dims) ~read ~write
+          then
             raise
             @@ Utils.User_error
                  (Stdlib.Format.asprintf
