@@ -1402,7 +1402,7 @@ jobs:
         # opam files' upper bound on ppxlib, read from them rather than restated.
         ppxlib_below=$(sed -n 's/^ *"ppxlib" {.*< *"\([^"]*\)".*}$/\1/p' arrayjit.opam)
         test -n "$ppxlib_below"
-        opam install dune "ocamlformat=$ocamlformat_version" "ppxlib<$ppxlib_below"
+        opam install "dune<3.26" "ocamlformat=$ocamlformat_version" "ppxlib<$ppxlib_below"
     # After the install: formatter cache controls need dune and ocamlformat,
     # the scan-case type check (tools/test-typecheck-scan-cases.sh) builds an
     # engine linking ppxlib, the ppx-output comparison
@@ -1967,7 +1967,7 @@ jobs:
         allow-prerelease-opam: false
         opam-pin: false
     - name: Install Dune
-      run: opam install dune
+      run: opam install "dune<3.26"
     - name: Test the real-dune harness checks
       run: tools/test-harnesses.sh --ci-real-dune --timings
 
@@ -2097,7 +2097,7 @@ jobs:
         allow-prerelease-opam: false
         opam-pin: false
     - name: Install Dune
-      run: opam install dune
+      run: opam install "dune<3.26"
     - name: Audit the affected reader's negative controls
       env:
         OCANNL_TOOL_HARNESS_STRICT: 1
@@ -2142,7 +2142,7 @@ jobs:
       run: |
         ppxlib_below=$(sed -n 's/^ *"ppxlib" {.*< *"\([^"]*\)".*}$/\1/p' arrayjit.opam)
         test -n "$ppxlib_below"
-        opam install dune "ppxlib<$ppxlib_below"
+        opam install "dune<3.26" "ppxlib<$ppxlib_below"
     - name: Run every gated leg and group alone
       id: run-legs
       env:
