@@ -958,6 +958,26 @@ zero</em> below), and the buffer carries the velocity from one step to
 the next. Forcing such a node virtual with
 <code>~requests:[ (tn, Require_virtual) ]</code> is refused at
 compilation.</p>
+<p>Plain <code>=:</code> permits pointwise updates such as
+<code>x =: x + x</code>. It takes no snapshot. The compiler refuses a
+direct operand that could read a cell another iteration of the
+assignment writes. For example, to transpose <code>m</code>, assign to
+another tensor with <code>dst =: id m ~logic:&quot;ij =&gt; ji&quot;</code>.
+Writing the transpose back into <code>m</code> in the same statement
+could overwrite an element before its old value is read. Matching
+indices alone do not suffice. In
+<code>x =: x + y ~logic:&quot;i; ij =&gt; i&quot;</code>, every iteration over
+<code>j</code> reads and writes the same <code>x[i]</code>. Use
+<code>x =+ id y ~logic:&quot;ij =&gt; i&quot;</code> to accumulate onto
+<code>x</code>.</p>
+<p>This rule includes <code>@|</code> views that share storage. Two row
+indices may coincide at run time, so a pointwise copy between rows is
+fine, but a transpose between those views is refused even if you intend
+to bind them to distinct rows. Reads the compiler can prove disjoint
+from the writes are allowed. The compiler does not check non-clearing
+accumulations such as <code>=+</code> and <code>=-</code> for this
+overlap. If another iteration could overwrite an operand, use a separate
+tensor.</p>
 <p>Under a clearing operator, an operand that is the lhs, or another
 <code>@|</code> view of the same row, therefore never sees the old
 contents: <code>x =:+ x * y ~logic:&quot;.&quot;</code> gives zeros. Write
